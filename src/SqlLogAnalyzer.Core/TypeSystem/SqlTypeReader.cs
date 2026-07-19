@@ -120,13 +120,14 @@ namespace SqlLogAnalyzer.Core.TypeSystem
             }
 
             string text = FormatScaledInteger(mantissa, column.Scale);
-            // Prefer a real decimal when it fits; otherwise keep full fidelity as text.
+            // Prefer a real decimal when it fits; otherwise keep full fidelity as
+            // numeric text (rendered unquoted in T-SQL).
             if (TryToDecimal(mantissa, column.Scale, out decimal dec))
             {
                 return SqlValue.From(dec, text);
             }
 
-            return SqlValue.From(text, text);
+            return SqlValue.From(new SqlNumericText(text), text);
         }
 
         private static SqlValue DecodeSmallDateTime(ReadOnlySpan<byte> data)

@@ -10,10 +10,11 @@ independently‑verifiable implementation.
 
 > **Status:** working and verified for the core scenarios (see the feature matrix
 > below). The row‑decoding engine is validated byte‑for‑byte against a live SQL
-> Server 2022 instance; the raw `.ldf` reader recovers real deleted rows end‑to‑end.
-> Raw binary parsing of the `.ldf` format is genuinely hard (the format is
-> undocumented) — the [roadmap](docs/ROADMAP.md) is explicit about what is done and
-> what is still a research frontier.
+> Server 2022 instance across **two independent datasets**, and recovered rows have been
+> **restored back into a live database and confirmed byte‑exact** (see
+> `tools/testdata/verify_restore.sh`). Raw binary parsing of the `.ldf` format is
+> genuinely hard (the format is undocumented) — the [roadmap](docs/ROADMAP.md) is
+> explicit about what is done and what is still a research frontier.
 
 ---
 
@@ -29,17 +30,22 @@ independently‑verifiable implementation.
 - **Previews changes** in a grid (operation, table, LSN, per‑column values) via a
   cross‑platform CLI and a Windows WPF desktop app.
 - **Exports** to a SQL recovery script or CSV.
+- **Restores rows with IDENTITY columns** correctly (wraps the inserts in
+  `SET IDENTITY_INSERT`), and handles non‑`dbo` schemas.
 - **Is honest about uncertainty**: rows whose image crosses a 512‑byte sector boundary
   (where SQL Server stamps a torn‑write parity byte) are flagged for verification
-  rather than silently returned as (possibly) corrupt.
+  rather than silently returned as (possibly) corrupt. Raw‑scan LSNs are reported at
+  block granularity (`vlf:block:????`) because the in‑block slot isn't a header field.
 
 ### Supported column types (all verified against real SQL Server 2022 storage)
 
 `bit` (incl. bit‑packing) · `tinyint` · `smallint` · `int` · `bigint` · `decimal`/`numeric`
 · `smallmoney` · `money` · `real` · `float` · `date` · `time` · `smalldatetime` ·
 `datetime` · `datetime2` · `datetimeoffset` · `uniqueidentifier` · `char` · `varchar` ·
-`nchar` · `nvarchar` · `binary` · `varbinary`. NULLs, empty strings, negatives, and
-Unicode are all covered by the test suite.
+`nchar` · `nvarchar` · `binary` · `varbinary`. The test suite covers NULLs (in both fixed
+and variable columns), empty strings, negatives and type extremes (bigint min/max, money
+max, `decimal(38,10)` beyond .NET `System.Decimal`), non‑trailing NULL variable columns,
+pure fixed‑length records, embedded quotes, and Unicode incl. emoji (surrogate pairs).
 
 ---
 
@@ -135,6 +141,9 @@ Open **`SqlLogAnalyzer.Desktop.sln`** in Visual Studio on Windows (or
 `dotnet build src/SqlLogAnalyzer.Wpf/SqlLogAnalyzer.Wpf.csproj`) and run. The app:
 Load Schema → Open Log → Scan → preview the grid → **Export Recovery SQL** / **Export CSV**.
 
+> The WPF project sets `EnableWindowsTargeting`, so it also *compiles* on Linux/macOS
+> (`dotnet build …/SqlLogAnalyzer.Wpf.csproj`) for CI checks — it just can't *run* there.
+
 ---
 
 ## Generating your own test data
@@ -147,10 +156,18 @@ The whole reverse‑engineering / validation loop is reproducible with Docker
 # and copies out RecoveryTest_log.ldf / .mdf / .trn
 docker run -e ACCEPT_EULA=Y -e MSSQL_SA_PASSWORD='L0gAnalyz3r!Pass' -e MSSQL_PID=Developer \
     -p 1433:1433 --name sqllog -d mcr.microsoft.com/mssql/server:2022-latest
-bash tools/testdata/generate.sh
+bash tools/testdata/generate.sh        # dataset 1: RecoveryTest (readable + all types)
+bash tools/testdata/generate_shop.sh   # dataset 2: ShopDB (identity, edge cases, updates)
 ```
 
-Then point the CLI at `tools/testdata/generated/RecoveryTest_log.ldf`.
+Then point the CLI at `tools/testdata/generated/RecoveryTest_log.ldf` (or `ShopDB_log.ldf`).
+
+**Prove recovery end‑to‑end** — scan a raw `.ldf`, generate the restore script, run it
+back into the live database, and confirm the rows return:
+
+```bash
+bash tools/testdata/verify_restore.sh
+```
 
 ---
 

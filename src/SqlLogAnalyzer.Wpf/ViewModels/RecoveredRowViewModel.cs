@@ -30,11 +30,13 @@ public sealed class RecoveredRowViewModel
     public RecoveredRowViewModel(RecoveredRow row)
     {
         _row = row;
-        Columns = new List<ColumnValueViewModel>();
+        var columns = new List<ColumnValueViewModel>(row.Row.Columns.Count);
         foreach (DecodedColumn c in row.Row.Columns)
         {
-            Columns.Add(new ColumnValueViewModel(c));
+            columns.Add(new ColumnValueViewModel(c));
         }
+
+        Columns = columns;
     }
 
     public string Operation => LogOperations.Name(_row.Operation);

@@ -18,7 +18,8 @@ namespace SqlLogAnalyzer.Core.Schema
             bool isNullable = true,
             int maxLength = 0,
             byte precision = 0,
-            byte scale = 0)
+            byte scale = 0,
+            bool isIdentity = false)
         {
             Name = name ?? throw new ArgumentNullException(nameof(name));
             DataType = dataType;
@@ -27,6 +28,7 @@ namespace SqlLogAnalyzer.Core.Schema
             MaxLength = maxLength;
             Precision = precision;
             Scale = scale;
+            IsIdentity = isIdentity;
         }
 
         /// <summary>Column name.</summary>
@@ -55,6 +57,13 @@ namespace SqlLogAnalyzer.Core.Schema
 
         /// <summary>Scale for decimal / numeric / time / datetime2 / datetimeoffset.</summary>
         public byte Scale { get; }
+
+        /// <summary>
+        /// True when the column is an IDENTITY column. Purely metadata — identity has no
+        /// effect on the physical record layout — but recovery scripts need it to know
+        /// whether restoring original key values requires SET IDENTITY_INSERT.
+        /// </summary>
+        public bool IsIdentity { get; }
 
         /// <summary>
         /// True when the column is stored in the fixed-length portion of the record.

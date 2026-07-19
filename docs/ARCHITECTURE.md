@@ -65,10 +65,17 @@ worse than a missing one. Recall improvements are tracked in the [roadmap](ROADM
 
 ## Testing strategy
 
-- **Golden bytes.** Real row images captured from SQL Server 2022 (`fn_dblog`) are
-  committed as a fixture (`tests/…/Fixtures/real_row_images.txt`) and decoded in tests
-  that assert the exact inserted values — every supported type, plus NULLs, empties,
-  negatives, Unicode, and both deleted rows.
+- **Golden bytes, two datasets.** Real row images captured from SQL Server 2022
+  (`fn_dblog`) are committed as fixtures (`tests/…/Fixtures/*.txt`) and decoded in tests
+  that assert the exact inserted values. `RecoveryTest` covers every supported type plus
+  NULLs/empties/negatives/Unicode; `ShopDB` adds an identity column, a non‑`dbo` schema,
+  `decimal(38,10)` beyond `System.Decimal`, NULL fixed columns, a non‑trailing NULL
+  variable column, a pure fixed‑length record, an embedded quote, and an emoji.
+- **Live round trip.** `tools/testdata/verify_restore.sh` runs the generated recovery
+  script back into SQL Server and confirms the rows return — end‑to‑end proof, not just
+  decode assertions.
+- **Negative paths.** Random bytes and `.mdf` input are asserted to produce zero rows
+  (no phantom recoveries).
 - **Synthetic log.** `LogScannerTests` builds an in‑memory log (header page + a minimal
   valid log‑record header + a real row image) so the scanner's framing is covered
   without committing a multi‑megabyte `.ldf`.

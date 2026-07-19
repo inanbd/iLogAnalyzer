@@ -39,6 +39,20 @@ namespace SqlLogAnalyzer.Core.Schema
         /// <summary>Columns in physical order.</summary>
         public IReadOnlyList<ColumnSchema> Columns => _columns;
 
+        /// <summary>True when any column is an IDENTITY column.</summary>
+        public bool HasIdentityColumn
+        {
+            get
+            {
+                foreach (ColumnSchema c in _columns)
+                {
+                    if (c.IsIdentity) return true;
+                }
+
+                return false;
+            }
+        }
+
         /// <summary>Starts a fluent builder for constructing a schema by hand or from a catalog.</summary>
         public static Builder Create(string name, string? schemaName = null) => new Builder(name, schemaName);
 
@@ -55,23 +69,23 @@ namespace SqlLogAnalyzer.Core.Schema
                 _schemaName = schemaName;
             }
 
-            private Builder Add(string name, SqlDataType type, bool nullable, int maxLength = 0, byte precision = 0, byte scale = 0)
+            private Builder Add(string name, SqlDataType type, bool nullable, int maxLength = 0, byte precision = 0, byte scale = 0, bool identity = false)
             {
-                _columns.Add(new ColumnSchema(name, type, _columns.Count, nullable, maxLength, precision, scale));
+                _columns.Add(new ColumnSchema(name, type, _columns.Count, nullable, maxLength, precision, scale, identity));
                 return this;
             }
 
             public Builder Bit(string name, bool nullable = true) => Add(name, SqlDataType.Bit, nullable);
-            public Builder TinyInt(string name, bool nullable = true) => Add(name, SqlDataType.TinyInt, nullable);
-            public Builder SmallInt(string name, bool nullable = true) => Add(name, SqlDataType.SmallInt, nullable);
-            public Builder Int(string name, bool nullable = true) => Add(name, SqlDataType.Int, nullable);
-            public Builder BigInt(string name, bool nullable = true) => Add(name, SqlDataType.BigInt, nullable);
+            public Builder TinyInt(string name, bool nullable = true, bool identity = false) => Add(name, SqlDataType.TinyInt, nullable, identity: identity);
+            public Builder SmallInt(string name, bool nullable = true, bool identity = false) => Add(name, SqlDataType.SmallInt, nullable, identity: identity);
+            public Builder Int(string name, bool nullable = true, bool identity = false) => Add(name, SqlDataType.Int, nullable, identity: identity);
+            public Builder BigInt(string name, bool nullable = true, bool identity = false) => Add(name, SqlDataType.BigInt, nullable, identity: identity);
             public Builder Real(string name, bool nullable = true) => Add(name, SqlDataType.Real, nullable);
             public Builder Float(string name, bool nullable = true) => Add(name, SqlDataType.Float, nullable);
             public Builder Money(string name, bool nullable = true) => Add(name, SqlDataType.Money, nullable);
             public Builder SmallMoney(string name, bool nullable = true) => Add(name, SqlDataType.SmallMoney, nullable);
-            public Builder Decimal(string name, byte precision, byte scale, bool nullable = true)
-                => Add(name, SqlDataType.Decimal, nullable, precision: precision, scale: scale);
+            public Builder Decimal(string name, byte precision, byte scale, bool nullable = true, bool identity = false)
+                => Add(name, SqlDataType.Decimal, nullable, precision: precision, scale: scale, identity: identity);
 
             public Builder Date(string name, bool nullable = true) => Add(name, SqlDataType.Date, nullable);
             public Builder Time(string name, byte scale = 7, bool nullable = true) => Add(name, SqlDataType.Time, nullable, scale: scale);
@@ -91,8 +105,8 @@ namespace SqlLogAnalyzer.Core.Schema
             public Builder UniqueIdentifier(string name, bool nullable = true) => Add(name, SqlDataType.UniqueIdentifier, nullable);
 
             /// <summary>Adds a fully specified column (escape hatch for types the typed helpers do not cover).</summary>
-            public Builder Column(string name, SqlDataType type, bool nullable = true, int maxLength = 0, byte precision = 0, byte scale = 0)
-                => Add(name, type, nullable, maxLength, precision, scale);
+            public Builder Column(string name, SqlDataType type, bool nullable = true, int maxLength = 0, byte precision = 0, byte scale = 0, bool identity = false)
+                => Add(name, type, nullable, maxLength, precision, scale, identity);
 
             public TableSchema Build() => new TableSchema(_name, _columns, _schemaName);
         }

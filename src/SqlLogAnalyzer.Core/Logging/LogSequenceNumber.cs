@@ -11,24 +11,36 @@ namespace SqlLogAnalyzer.Core.Logging
     /// </summary>
     public readonly struct LogSequenceNumber : IEquatable<LogSequenceNumber>, IComparable<LogSequenceNumber>
     {
-        public LogSequenceNumber(uint virtualLogFileSequence, uint logBlockNumber, ushort slot)
+        public LogSequenceNumber(uint virtualLogFileSequence, uint logBlockNumber, ushort slot, bool slotKnown = true)
         {
             VirtualLogFileSequence = virtualLogFileSequence;
             LogBlockNumber = logBlockNumber;
             Slot = slot;
+            SlotKnown = slotKnown;
         }
+
+        /// <summary>A block-granularity LSN whose in-block slot has not been resolved.</summary>
+        public static LogSequenceNumber AtBlock(uint virtualLogFileSequence, uint logBlockNumber) =>
+            new LogSequenceNumber(virtualLogFileSequence, logBlockNumber, 0, slotKnown: false);
 
         public uint VirtualLogFileSequence { get; }
         public uint LogBlockNumber { get; }
         public ushort Slot { get; }
 
-        /// <summary>Renders as SQL Server's canonical colon-separated hex form.</summary>
+        /// <summary>
+        /// False when the slot could not be resolved from a raw scan (resolving it needs
+        /// full sequential enumeration of every record in the block). The VLF sequence and
+        /// block number are always exact.
+        /// </summary>
+        public bool SlotKnown { get; }
+
+        /// <summary>Renders as SQL Server's canonical colon-separated hex form; an unresolved slot shows as <c>????</c>.</summary>
         public override string ToString() =>
-            $"{VirtualLogFileSequence:x8}:{LogBlockNumber:x8}:{Slot:x4}";
+            $"{VirtualLogFileSequence:x8}:{LogBlockNumber:x8}:{(SlotKnown ? Slot.ToString("x4") : "????")}";
 
         /// <summary>Renders as the decimal:decimal:decimal form some tools display.</summary>
         public string ToDecimalString() =>
-            $"{VirtualLogFileSequence}:{LogBlockNumber}:{Slot}";
+            $"{VirtualLogFileSequence}:{LogBlockNumber}:{(SlotKnown ? Slot.ToString() : "?")}";
 
         public bool Equals(LogSequenceNumber other) =>
             VirtualLogFileSequence == other.VirtualLogFileSequence &&
@@ -54,6 +66,13 @@ namespace SqlLogAnalyzer.Core.Logging
             if (c != 0) return c;
             c = LogBlockNumber.CompareTo(other.LogBlockNumber);
             return c != 0 ? c : Slot.CompareTo(other.Slot);
+        }
+
+        /// <summary>Sorts by (VLF, block) then by file offset — the reliable raw-scan order.</summary>
+        public int CompareByBlock(LogSequenceNumber other)
+        {
+            int c = VirtualLogFileSequence.CompareTo(other.VirtualLogFileSequence);
+            return c != 0 ? c : LogBlockNumber.CompareTo(other.LogBlockNumber);
         }
 
         /// <summary>Parses a colon-separated hex LSN such as <c>0000002a:000001c0:0002</c>.</summary>

@@ -13,7 +13,8 @@ namespace SqlLogAnalyzer.Tests
     /// </summary>
     public class RealRowImageTests
     {
-        private readonly RealRowImages _images = RealRowImages.Load();
+        private readonly RealRowImages _images =
+            RealRowImages.Load("real_row_images.txt", TestSchemas.Employees(), TestSchemas.TypeSamples());
 
         private static object? Clr(DataRecord r, string col) => r[col]!.Value.ClrValue;
         private static string Display(DataRecord r, string col) => r[col]!.Value.Display;
@@ -22,7 +23,7 @@ namespace SqlLogAnalyzer.Tests
         [Fact]
         public void TypeSamples_Row1_DecodesEveryColumn()
         {
-            DataRecord r = _images.Inserted("TypeSamples", 1);
+            DataRecord r = _images.Inserted("dbo.TypeSamples", 1);
 
             Assert.Equal(1, Clr(r, "Id"));
             Assert.Equal(1234567890123L, Clr(r, "ColBigInt"));
@@ -57,7 +58,7 @@ namespace SqlLogAnalyzer.Tests
         [Fact]
         public void TypeSamples_Row2_DecodesNegativesAndEdges()
         {
-            DataRecord r = _images.Inserted("TypeSamples", 2);
+            DataRecord r = _images.Inserted("dbo.TypeSamples", 2);
 
             Assert.Equal(-1L, Clr(r, "ColBigInt"));
             Assert.Equal(false, Clr(r, "ColBit"));
@@ -94,7 +95,7 @@ namespace SqlLogAnalyzer.Tests
         [InlineData(5, true, 19, (short)42, "Eve", "Evans")]
         public void Employees_InsertedRows_Decode(int id, bool active, int age, short score, string first, string last)
         {
-            DataRecord r = _images.Inserted("Employees", id);
+            DataRecord r = _images.Inserted("dbo.Employees", id);
             Assert.Equal(id, Clr(r, "Id"));
             Assert.Equal(active, Clr(r, "IsActive"));
             Assert.Equal(age, Clr(r, "Age"));
@@ -108,7 +109,7 @@ namespace SqlLogAnalyzer.Tests
         {
             // This is the headline scenario: reconstruct a DELETEd row from its
             // LOP_DELETE_ROWS image alone.
-            DataRecord r = _images.Deleted("Employees", 2);
+            DataRecord r = _images.Deleted("dbo.Employees", 2);
 
             Assert.Equal(2, Clr(r, "Id"));
             Assert.Equal(false, Clr(r, "IsActive"));
@@ -127,7 +128,7 @@ namespace SqlLogAnalyzer.Tests
         [Fact]
         public void Employees_DeletedRow_Dmitri_IsFullyRecoverable()
         {
-            DataRecord r = _images.Deleted("Employees", 4);
+            DataRecord r = _images.Deleted("dbo.Employees", 4);
 
             Assert.Equal(4, Clr(r, "Id"));
             Assert.Equal(false, Clr(r, "IsActive"));
@@ -142,7 +143,7 @@ namespace SqlLogAnalyzer.Tests
         [Fact]
         public void DeletedRow_ReconstructsAsInsertLiteralSql()
         {
-            DataRecord r = _images.Deleted("Employees", 2);
+            DataRecord r = _images.Deleted("dbo.Employees", 2);
             // Spot-check that decoded values render as valid T-SQL literals for UNDO scripts.
             Assert.Equal("2", r["Id"]!.Value.ToSqlLiteral());
             Assert.Equal("N'Bob'", r["FirstName"]!.Value.ToSqlLiteral());

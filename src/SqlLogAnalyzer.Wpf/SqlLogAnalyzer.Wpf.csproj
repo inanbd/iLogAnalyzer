@@ -15,6 +15,9 @@
     <AssemblyName>SqlLogAnalyzer</AssemblyName>
     <RootNamespace>SqlLogAnalyzer.Wpf</RootNamespace>
     <ApplicationManifest>app.manifest</ApplicationManifest>
+    <!-- Allows COMPILING this Windows-only project on Linux/macOS (CI, code checks).
+         Running it still requires Windows. -->
+    <EnableWindowsTargeting>true</EnableWindowsTargeting>
   </PropertyGroup>
 
   <ItemGroup>

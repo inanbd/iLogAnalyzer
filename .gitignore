@@ -16,6 +16,8 @@ x86/
 project.lock.json
 project.fragment.lock.json
 artifacts/
+# NuGet cache used by the Dockerized SDK build (WPF-on-Linux compile check)
+.nuget-docker/
 
 # Rider / IDE
 .idea/

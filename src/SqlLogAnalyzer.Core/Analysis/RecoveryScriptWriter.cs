@@ -16,11 +16,12 @@ namespace SqlLogAnalyzer.Core.Analysis
     {
         /// <summary>
         /// Builds a script of INSERT statements that restore every DELETEd row in
-        /// <paramref name="rows"/>. When <paramref name="wrapIdentityInsert"/> is true the
-        /// output brackets each table's inserts with SET IDENTITY_INSERT ON/OFF so rows
-        /// with identity columns restore with their original keys.
+        /// <paramref name="rows"/>. Tables whose schema declares an IDENTITY column get
+        /// their inserts bracketed with SET IDENTITY_INSERT ON/OFF so rows restore with
+        /// their original key values; tables without one are left unwrapped (the
+        /// statement is an error on non-identity tables).
         /// </summary>
-        public static string BuildRestoreDeletedScript(IEnumerable<RecoveredRow> rows, bool wrapIdentityInsert = true)
+        public static string BuildRestoreDeletedScript(IEnumerable<RecoveredRow> rows)
         {
             var deleted = new List<RecoveredRow>();
             foreach (RecoveredRow r in rows)
@@ -54,6 +55,7 @@ namespace SqlLogAnalyzer.Core.Analysis
             {
                 List<RecoveredRow> list = byTable[table];
                 string bracketed = BracketQualified(list[0].Table.SchemaName, list[0].Table.Name);
+                bool wrapIdentityInsert = list[0].Table.HasIdentityColumn;
 
                 if (wrapIdentityInsert) sb.AppendLine($"SET IDENTITY_INSERT {bracketed} ON;");
                 foreach (RecoveredRow r in list)

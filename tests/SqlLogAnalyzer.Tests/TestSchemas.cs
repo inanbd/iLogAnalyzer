@@ -53,5 +53,30 @@ namespace SqlLogAnalyzer.Tests
             .VarBinary("ColVarBinary", 50, nullable: false)
             .VarChar("ColNullable", 10, nullable: true)
             .Build();
+
+        // Second dataset (ShopDB) — mirrors tools/testdata/10_shop_create_and_populate.sql.
+        public static TableSchema Orders() => TableSchema.Create("Orders", "sales")
+            .Int("OrderId", nullable: false, identity: true)
+            .BigInt("RowVer", nullable: false)
+            .SmallInt("Qty")
+            .Bit("IsRush")
+            .Decimal("UnitPrice", 38, 10, nullable: false)
+            .Money("Total", nullable: false)
+            .Date("OrderDate", nullable: false)
+            .Time("ShipTime", 0)
+            .DateTime2("OrderedAt", 3, nullable: false)
+            .NVarChar("CustomerName", 60, nullable: false)
+            .VarChar("Comment", 300)
+            .VarChar("TrackingCode", 40)
+            .Build();
+
+        public static TableSchema Products() => TableSchema.Create("Products", "ref")
+            .Int("ProductId", nullable: false)
+            .Char("Sku", 8, nullable: false)
+            .Money("Price", nullable: false)
+            .Bit("InStock", nullable: false)
+            .Real("Weight")
+            .SmallDateTime("AddedOn", nullable: false)
+            .Build();
     }
 }

@@ -55,7 +55,7 @@ Layout of a `LOP_INSERT_ROWS` / `LOP_DELETE_ROWS` record, from the record start.
 | 0x02 | 2 | **fixed‑length marker `0x003E`** — used to find record starts *(verified)* |
 | 0x04 | 4 | current LSN — VLF sequence *(verified)* |
 | 0x08 | 4 | current LSN — block number *(verified)* |
-| 0x0C | 2 | current LSN — slot |
+| 0x0C | 2 | **previous** record's slot — a back-link, **not** this record's slot *(verified across two datasets)* |
 | 0x16 | 1 | **operation code**: `0x02`=INSERT_ROWS, `0x03`=DELETE_ROWS, `0x04`=MODIFY_ROW *(verified)* |
 | 0x17 | 1 | context (`0x01` = `LCX_HEAP`) *(verified)* |
 | 0x18 | 4 | transaction id (low) |
@@ -65,6 +65,15 @@ After the fixed header and the RowLog Contents descriptors comes the **row image
 (`[RowLog Contents 0]`). The header length before the image was 72 bytes for INSERT and
 68 bytes for DELETE in the heap case observed (the difference is the width of the
 content‑length fields).
+
+### 2.1 The LSN slot is not stored in the record
+
+A record's own slot (the third LSN group) is **not** a field in its header — offset 0x0C
+holds the *previous* record's slot (a back‑link). The current slot is the record's
+ordinal among **all** log records in its block, which a targeted scan does not
+enumerate. The reader therefore reports LSNs at **block granularity**
+(`vlf:block:????`); the VLF and block are exact. *(Verified: reading offset 0x0C as the
+slot produced values one step behind fn_dblog across both datasets.)*
 
 ---
 

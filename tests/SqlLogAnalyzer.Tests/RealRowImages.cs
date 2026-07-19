@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Linq;
 using SqlLogAnalyzer.Core.Primitives;
 using SqlLogAnalyzer.Core.Records;
 using SqlLogAnalyzer.Core.Schema;
@@ -8,10 +9,10 @@ using SqlLogAnalyzer.Core.Schema;
 namespace SqlLogAnalyzer.Tests
 {
     /// <summary>
-    /// Loads the committed fixture of real SQL Server row images (captured from
-    /// fn_dblog's [RowLog Contents 0]) and decodes each one with the matching schema.
-    /// The fixture makes the decoder tests self-contained: they exercise genuine
-    /// SQL Server bytes without needing a live server or the raw .ldf file.
+    /// Loads a committed fixture of real SQL Server row images (captured from fn_dblog's
+    /// [RowLog Contents 0]) and decodes each one with the matching schema. The fixtures
+    /// make the decoder tests self-contained: they exercise genuine SQL Server bytes
+    /// without needing a live server or the raw .ldf file.
     /// </summary>
     internal sealed class RealRowImages
     {
@@ -19,19 +20,20 @@ namespace SqlLogAnalyzer.Tests
 
         private RealRowImages() { }
 
-        public static RealRowImages Load()
+        /// <summary>
+        /// Loads <paramref name="fixtureFile"/> from the test Fixtures folder, decoding each
+        /// row image with whichever of <paramref name="schemas"/> matches its AllocUnitName.
+        /// </summary>
+        public static RealRowImages Load(string fixtureFile, params TableSchema[] schemas)
         {
-            string path = Path.Combine(AppContext.BaseDirectory, "Fixtures", "real_row_images.txt");
+            string path = Path.Combine(AppContext.BaseDirectory, "Fixtures", fixtureFile);
             if (!File.Exists(path))
             {
                 throw new FileNotFoundException(
-                    "Missing fixture. Run tools/testdata/generate.sh to regenerate real row images.", path);
+                    $"Missing fixture '{fixtureFile}'. Run the matching tools/testdata generator.", path);
             }
 
             var images = new RealRowImages();
-            TableSchema employees = TestSchemas.Employees();
-            TableSchema typeSamples = TestSchemas.TypeSamples();
-
             foreach (string line in File.ReadAllLines(path))
             {
                 if (string.IsNullOrWhiteSpace(line)) continue;
@@ -39,27 +41,24 @@ namespace SqlLogAnalyzer.Tests
                 if (parts.Length < 4) continue;
 
                 string operation = parts[0];
-                string table = parts[1];
-                TableSchema schema = table.EndsWith("Employees", StringComparison.OrdinalIgnoreCase)
-                    ? employees
-                    : typeSamples;
+                string allocUnit = parts[1];
+                TableSchema? schema = schemas.FirstOrDefault(s =>
+                    allocUnit.StartsWith(s.QualifiedName, StringComparison.OrdinalIgnoreCase));
+                if (schema is null) continue;
 
                 byte[] image = Hex.Decode(parts[3]);
                 DataRecord record = DataRecordParser.Parse(image, schema);
-                int id = Convert.ToInt32(record["Id"]!.Value.ClrValue);
+                int id = Convert.ToInt32(record.Columns[0].Value.ClrValue);
 
                 bool isDelete = operation.IndexOf("DELETE", StringComparison.OrdinalIgnoreCase) >= 0;
-                images._byKey[Key(schema.Name, isDelete, id)] = record;
+                images._byKey[Key(schema.QualifiedName, isDelete, id)] = record;
             }
 
             return images;
         }
 
-        /// <summary>An inserted row image for the given table and Id.</summary>
-        public DataRecord Inserted(string tableName, int id) => Get(Key(tableName, false, id));
-
-        /// <summary>A deleted row image (LOP_DELETE_ROWS) for the given table and Id.</summary>
-        public DataRecord Deleted(string tableName, int id) => Get(Key(tableName, true, id));
+        public DataRecord Inserted(string qualifiedTable, int id) => Get(Key(qualifiedTable, false, id));
+        public DataRecord Deleted(string qualifiedTable, int id) => Get(Key(qualifiedTable, true, id));
 
         private DataRecord Get(string key)
         {

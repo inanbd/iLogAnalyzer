@@ -38,7 +38,10 @@ namespace SqlLogAnalyzer.Core.Analysis
         private const ushort HdrFixedLenMarker = 0x003E;
         private const int HdrCurrentLsnVlfOffset = 4;     // uint32
         private const int HdrCurrentLsnBlockOffset = 8;   // uint32
-        private const int HdrCurrentLsnSlotOffset = 12;   // uint16
+        // NB: header offset 12 holds the PREVIOUS record's slot (a back-link), not this
+        // record's slot. The current slot is the record's ordinal among ALL records in
+        // the block, which a targeted scan does not enumerate, so the LSN is reported at
+        // block granularity (slot unresolved).
         private const int HdrOperationOffset = 22;        // byte  (LogOperation)
         private const int HdrContextOffset = 23;          // byte  (== 0x01 for LCX_HEAP)
         private const int MaxHeaderToImageDistance = 160; // how far back the header may sit
@@ -147,10 +150,9 @@ namespace SqlLogAnalyzer.Core.Analysis
                 }
 
                 op = (LogOperation)code;
-                lsn = new LogSequenceNumber(
+                lsn = LogSequenceNumber.AtBlock(
                     ReadUInt32(data, s + HdrCurrentLsnVlfOffset),
-                    ReadUInt32(data, s + HdrCurrentLsnBlockOffset),
-                    (ushort)(data[s + HdrCurrentLsnSlotOffset] | (data[s + HdrCurrentLsnSlotOffset + 1] << 8)));
+                    ReadUInt32(data, s + HdrCurrentLsnBlockOffset));
                 return true;
             }
 

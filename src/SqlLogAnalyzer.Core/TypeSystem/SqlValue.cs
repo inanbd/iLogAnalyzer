@@ -51,18 +51,22 @@ namespace SqlLogAnalyzer.Core.TypeSystem
             {
                 case null:
                     return "NULL";
+                case SqlNumericText numeric:
+                    return numeric.Text; // exact numeric literal, must stay unquoted
                 case string s:
                     return "N'" + s.Replace("'", "''") + "'";
                 case bool b:
                     return b ? "1" : "0";
                 case byte[] bytes:
                     return "0x" + BitConverter.ToString(bytes).Replace("-", string.Empty);
-                case DateTime dt:
-                    return "'" + dt.ToString("yyyy-MM-ddTHH:mm:ss.fffffff", CultureInfo.InvariantCulture) + "'";
-                case DateTimeOffset dto:
-                    return "'" + dto.ToString("yyyy-MM-ddTHH:mm:ss.fffffffzzz", CultureInfo.InvariantCulture) + "'";
-                case TimeSpan ts:
-                    return "'" + ts.ToString(@"hh\:mm\:ss\.fffffff", CultureInfo.InvariantCulture) + "'";
+                case DateTime:
+                case DateTimeOffset:
+                case TimeSpan:
+                    // Display already carries the type-appropriate precision/format
+                    // (e.g. smalldatetime has no fractional seconds, datetime has 3,
+                    // datetime2 has 7). Reformatting to a fixed precision would produce a
+                    // string SQL Server rejects for the narrower types, so quote Display.
+                    return "'" + Display + "'";
                 case Guid g:
                     return "'" + g.ToString("D", CultureInfo.InvariantCulture) + "'";
                 case decimal dec:
@@ -77,5 +81,23 @@ namespace SqlLogAnalyzer.Core.TypeSystem
         }
 
         public override string ToString() => Display;
+    }
+
+    /// <summary>
+    /// A numeric value whose magnitude exceeds <see cref="System.Decimal"/> (e.g. a
+    /// decimal(38,10) with more than 28 significant digits), carried as its exact
+    /// decimal string. Kept distinct from <see cref="string"/> so T-SQL rendering emits
+    /// it unquoted and full precision survives round trips.
+    /// </summary>
+    public sealed class SqlNumericText
+    {
+        public SqlNumericText(string text)
+        {
+            Text = text ?? throw new ArgumentNullException(nameof(text));
+        }
+
+        public string Text { get; }
+
+        public override string ToString() => Text;
     }
 }

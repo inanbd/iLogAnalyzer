@@ -6,12 +6,19 @@ so progress stays honest and verifiable against the SQL Server oracle in
 `tools/testdata/`.
 
 ## Done ✅
-- Physical data‑record decoder for all common types, verified byte‑for‑byte.
+- Physical data‑record decoder for all common types, verified byte‑for‑byte against
+  **two** independent datasets (incl. identity, non‑`dbo` schemas, `decimal(38,10)`
+  beyond `System.Decimal`, NULL fixed columns, non‑trailing NULL variable columns,
+  pure fixed‑length records, emoji / embedded quotes).
 - Raw `.ldf` / `.trn` container reading and log‑block enumeration.
-- INSERT / DELETE detection with operation + LSN, via the log‑record header.
-- Deleted‑row recovery → reviewable `INSERT` restore script.
+- INSERT / DELETE detection with operation + block‑level LSN, via the log‑record header.
+- Deleted‑row recovery → reviewable `INSERT` restore script, with `SET IDENTITY_INSERT`
+  for identity tables and type‑correct temporal / big‑numeric literals.
+- **Live round‑trip proven**: recovered rows restored into a real SQL Server and
+  confirmed byte‑exact (`tools/testdata/verify_restore.sh`).
 - CLI + WPF preview, CSV / SQL export, table & operation filters.
 - Sector‑boundary awareness (flags rows affected by torn‑write parity stamps).
+- Graceful handling of non‑log input (`.mdf`, random bytes) with zero false positives.
 
 ## Near term 🚧
 
@@ -26,29 +33,32 @@ so progress stays honest and verifiable against the SQL Server oracle in
    flagged.
 4. **Group rows into transactions.** Present a transaction tree (begin → operations →
    commit/abort) and let recovery honor transaction boundaries and commit state.
+5. **Resolve the in‑block LSN slot.** Enumerate every record in a block sequentially so
+   the reported LSN is the full `vlf:block:slot` that matches fn_dblog, instead of the
+   current block‑granularity `vlf:block:????`.
 
 ## Medium term 🔭
 
-5. **Automatic schema discovery from the `.mdf`.** Parse the system base tables
+6. **Automatic schema discovery from the `.mdf`.** Parse the system base tables
    (`sys.sysschobjs`, `sys.sysrscols`, `sys.sysallocunits`) so the user no longer has to
    supply a JSON schema, and so `AllocUnitId` → table resolution works from the files
    alone.
-6. **DDL operations.** Surface `CREATE` / `ALTER` / `DROP` recorded in the log.
-7. **Off‑row LOB & row‑overflow.** Decode `text` / `ntext` / `image` and `(max)` values
+7. **DDL operations.** Surface `CREATE` / `ALTER` / `DROP` recorded in the log.
+8. **Off‑row LOB & row‑overflow.** Decode `text` / `ntext` / `image` and `(max)` values
    that live on separate pages / allocation units.
-8. **Multi‑VLF & wrapped logs.** Full VLF header parsing and sequencing for large logs
+9. **Multi‑VLF & wrapped logs.** Full VLF header parsing and sequencing for large logs
    that have wrapped, plus robust handling of parity‑flip on reuse.
 
 ## Longer term 🌅
 
-9. **Live database mode via `fn_dblog` / `fn_dump_dblog`.** Analyze an online database or
-   a log‑backup chain by reading through SQL Server, complementing the offline reader.
-10. **Direct export to a live database.** Apply recovery straight to a target connection
+10. **Live database mode via `fn_dblog` / `fn_dump_dblog`.** Analyze an online database or
+    a log‑backup chain by reading through SQL Server, complementing the offline reader.
+11. **Direct export to a live database.** Apply recovery straight to a target connection
     (today the generated script is run manually).
-11. **Version breadth.** Verify the format across SQL Server 2012–2022 and note any
+12. **Version breadth.** Verify the format across SQL Server 2012–2022 and note any
     differences (the physical record format has been stable for years, but this should
     be proven, not assumed).
-12. **Performance.** Memory‑map very large `.ldf` files instead of loading them whole;
+13. **Performance.** Memory‑map very large `.ldf` files instead of loading them whole;
     parallelize scanning.
 
 ## Non‑goals

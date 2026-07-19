@@ -9,10 +9,14 @@ against — this is how an undocumented binary format is reverse‑engineered sa
 
 | File | Purpose |
 | --- | --- |
-| `01_create_and_populate.sql` | Creates `RecoveryTest` (FULL recovery), a readable `Employees` table and a `TypeSamples` table covering every supported type, inserts known rows, then deletes some. |
+| `01_create_and_populate.sql` | Dataset 1 (`RecoveryTest`): a readable `Employees` table and a `TypeSamples` table covering every supported type. |
 | `02_capture_ground_truth.sql` | Emits `Operation \| AllocUnit \| LSN \| RowImageHex` for each INSERT/DELETE from `fn_dblog`. |
-| `generate.sh` | Orchestrates everything and copies out `RecoveryTest_log.ldf` / `.mdf` / `.trn` plus `ground_truth.txt`. |
-| `recovery_schema.json` | The JSON schema for both tables, for use with the CLI/WPF. |
+| `generate.sh` | Runs dataset 1 and copies out `RecoveryTest_log.ldf` / `.mdf` / `.trn` plus `ground_truth.txt`. |
+| `recovery_schema.json` | JSON schema for dataset 1, for the CLI/WPF. |
+| `10_shop_create_and_populate.sql` | Dataset 2 (`ShopDB`): identity column, non‑`dbo` schemas, `decimal(38,10)`, NULL fixed columns, non‑trailing NULL variable, pure fixed‑length table, UPDATEs, emoji, embedded quote. |
+| `11_shop_capture_ground_truth.sql` | Ground‑truth capture for ShopDB (incl. MODIFY records). |
+| `generate_shop.sh` / `shop_schema.json` | Runs dataset 2 and its schema. |
+| `verify_restore.sh` | End‑to‑end proof: scan → generate restore script → run it into the live DB → confirm the rows return. |
 | `generated/` | Output (git‑ignored — large binaries + ground truth). |
 
 ## Run it

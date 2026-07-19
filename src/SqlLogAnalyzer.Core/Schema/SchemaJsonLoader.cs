@@ -65,11 +65,13 @@ namespace SqlLogAnalyzer.Core.Schema
                     string colName = GetString(col, "name") ?? throw new FormatException($"A column in '{name}' is missing 'name'.");
                     string typeName = GetString(col, "type") ?? throw new FormatException($"Column '{colName}' is missing 'type'.");
                     bool nullable = !col.TryGetProperty("nullable", out JsonElement nEl) || nEl.GetBoolean();
+                    bool identity = col.TryGetProperty("identity", out JsonElement idEl) && idEl.GetBoolean();
                     int length = GetInt(col, "length", 0);
-                    byte precision = (byte)GetInt(col, "precision", 0);
-                    byte scale = (byte)GetInt(col, "scale", 0);
+                    // -1 = "not specified", so an explicit 0 (e.g. time(0)) survives.
+                    int precision = GetInt(col, "precision", -1);
+                    int scale = GetInt(col, "scale", -1);
 
-                    AddColumn(builder, colName, typeName, nullable, length, precision, scale);
+                    AddColumn(builder, colName, typeName, nullable, length, precision, scale, identity);
                 }
 
                 tables.Add(builder.Build());
@@ -78,27 +80,33 @@ namespace SqlLogAnalyzer.Core.Schema
             return tables;
         }
 
-        private static void AddColumn(TableSchema.Builder b, string name, string type, bool nullable, int length, byte precision, byte scale)
+        private static void AddColumn(TableSchema.Builder b, string name, string type, bool nullable, int length, int precision, int scale, bool identity)
         {
+            // precision / scale arrive as -1 when absent from the JSON so that explicit
+            // zeros (time(0), datetime2(0)) are honored instead of falling to defaults.
+            byte DecimalPrecision() => precision < 0 ? (byte)18 : (byte)precision;
+            byte DecimalScale() => scale < 0 ? (byte)0 : (byte)scale;
+            byte TemporalScale() => scale < 0 ? (byte)7 : (byte)scale;
+
             switch (type.Trim().ToLowerInvariant())
             {
                 case "bit": b.Bit(name, nullable); break;
-                case "tinyint": b.TinyInt(name, nullable); break;
-                case "smallint": b.SmallInt(name, nullable); break;
-                case "int": b.Int(name, nullable); break;
-                case "bigint": b.BigInt(name, nullable); break;
+                case "tinyint": b.TinyInt(name, nullable, identity); break;
+                case "smallint": b.SmallInt(name, nullable, identity); break;
+                case "int": b.Int(name, nullable, identity); break;
+                case "bigint": b.BigInt(name, nullable, identity); break;
                 case "real": b.Real(name, nullable); break;
                 case "float": b.Float(name, nullable); break;
                 case "money": b.Money(name, nullable); break;
                 case "smallmoney": b.SmallMoney(name, nullable); break;
                 case "decimal":
-                case "numeric": b.Decimal(name, precision == 0 ? (byte)18 : precision, scale, nullable); break;
+                case "numeric": b.Decimal(name, DecimalPrecision(), DecimalScale(), nullable, identity); break;
                 case "date": b.Date(name, nullable); break;
-                case "time": b.Time(name, scale == 0 ? (byte)7 : scale, nullable); break;
+                case "time": b.Time(name, TemporalScale(), nullable); break;
                 case "smalldatetime": b.SmallDateTime(name, nullable); break;
                 case "datetime": b.DateTime(name, nullable); break;
-                case "datetime2": b.DateTime2(name, scale == 0 ? (byte)7 : scale, nullable); break;
-                case "datetimeoffset": b.DateTimeOffset(name, scale == 0 ? (byte)7 : scale, nullable); break;
+                case "datetime2": b.DateTime2(name, TemporalScale(), nullable); break;
+                case "datetimeoffset": b.DateTimeOffset(name, TemporalScale(), nullable); break;
                 case "char": b.Char(name, length, nullable); break;
                 case "varchar": b.VarChar(name, length, nullable); break;
                 case "nchar": b.NChar(name, length, nullable); break;

@@ -1,0 +1,34 @@
+{
+  "tables": [
+    {
+      "name": "Orders",
+      "schema": "sales",
+      "columns": [
+        { "name": "OrderId",      "type": "int",      "nullable": false, "identity": true },
+        { "name": "RowVer",       "type": "bigint",   "nullable": false },
+        { "name": "Qty",          "type": "smallint" },
+        { "name": "IsRush",       "type": "bit" },
+        { "name": "UnitPrice",    "type": "decimal",  "precision": 38, "scale": 10, "nullable": false },
+        { "name": "Total",        "type": "money",    "nullable": false },
+        { "name": "OrderDate",    "type": "date",     "nullable": false },
+        { "name": "ShipTime",     "type": "time",     "scale": 0 },
+        { "name": "OrderedAt",    "type": "datetime2","scale": 3, "nullable": false },
+        { "name": "CustomerName", "type": "nvarchar", "length": 60, "nullable": false },
+        { "name": "Comment",      "type": "varchar",  "length": 300 },
+        { "name": "TrackingCode", "type": "varchar",  "length": 40 }
+      ]
+    },
+    {
+      "name": "Products",
+      "schema": "ref",
+      "columns": [
+        { "name": "ProductId", "type": "int",           "nullable": false },
+        { "name": "Sku",       "type": "char",          "length": 8, "nullable": false },
+        { "name": "Price",     "type": "money",         "nullable": false },
+        { "name": "InStock",   "type": "bit",           "nullable": false },
+        { "name": "Weight",    "type": "real" },
+        { "name": "AddedOn",   "type": "smalldatetime", "nullable": false }
+      ]
+    }
+  ]
+}

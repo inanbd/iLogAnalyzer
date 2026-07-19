@@ -34,7 +34,6 @@ namespace SqlLogAnalyzer.Tests
             buffer[recordStart + 3] = 0x00;
             WriteUInt32(buffer, recordStart + 4, 0x2A);      // current LSN: VLF sequence
             WriteUInt32(buffer, recordStart + 8, 0x1C0);     // current LSN: block number
-            buffer[recordStart + 12] = 0x07;                 // current LSN: slot
             buffer[recordStart + 22] = operation;            // operation code
             buffer[recordStart + 23] = 0x01;                 // context (LCX_HEAP)
 
@@ -63,7 +62,10 @@ namespace SqlLogAnalyzer.Tests
             Assert.Equal("dbo.Employees", row.Table.QualifiedName);
             Assert.Equal(2, row.Row["Id"]!.Value.ClrValue);
             Assert.Equal("Bob", row.Row["FirstName"]!.Value.ClrValue);
-            Assert.Equal(new LogSequenceNumber(0x2A, 0x1C0, 0x07), row.Lsn);
+            Assert.Equal(0x2Au, row.Lsn.VirtualLogFileSequence);
+            Assert.Equal(0x1C0u, row.Lsn.LogBlockNumber);
+            Assert.False(row.Lsn.SlotKnown);          // raw scan resolves to block granularity
+            Assert.Equal("0000002a:000001c0:????", row.Lsn.ToString());
             Assert.False(row.SpansSectorBoundary);
         }
 
@@ -90,7 +92,60 @@ namespace SqlLogAnalyzer.Tests
 
             Assert.Contains("INSERT INTO [dbo].[Employees]", script);
             Assert.Contains("N'Bob'", script);
+            // Employees has no IDENTITY column, so the script must not toggle
+            // IDENTITY_INSERT (the statement errors on non-identity tables).
+            Assert.DoesNotContain("SET IDENTITY_INSERT", script);
+        }
+
+        [Fact]
+        public void Scanner_ReturnsNothing_ForRandomBytes()
+        {
+            // Precision matters for a recovery tool: random data must not yield phantom
+            // rows. The log-record-header requirement guards against false positives.
+            var rng = new Random(12345);
+            var noise = new byte[512 * 1024];
+            rng.NextBytes(noise);
+
+            var results = new LogScanner(new[] { TestSchemas.Employees(), TestSchemas.TypeSamples() }).Scan(noise);
+
+            Assert.Empty(results);
+        }
+
+        [Fact]
+        public void Scanner_ReturnsNothing_ForAllZeroBuffer()
+        {
+            var zeros = new byte[64 * 1024];
+            Assert.Empty(new LogScanner(new[] { TestSchemas.Employees() }).Scan(zeros));
+        }
+
+        [Fact]
+        public void RestoreScript_WrapsIdentityInsert_OnlyForIdentityTables()
+        {
+            // Same physical layout as Employees, but with Id declared IDENTITY —
+            // identity is metadata-only, so the real row image still decodes.
+            var identitySchema = SqlLogAnalyzer.Core.Schema.TableSchema.Create("Employees")
+                .Int("Id", nullable: false, identity: true)
+                .Bit("IsActive", nullable: false)
+                .TinyInt("Age", nullable: false)
+                .SmallInt("Score", nullable: false)
+                .Money("Salary", nullable: false)
+                .Decimal("Balance", 18, 4, nullable: false)
+                .Float("Ratio", nullable: false)
+                .Date("HireDate", nullable: false)
+                .DateTime("CreatedAt", nullable: false)
+                .UniqueIdentifier("RowGuid", nullable: false)
+                .VarChar("FirstName", 50, nullable: false)
+                .NVarChar("LastName", 50, nullable: false)
+                .VarChar("Notes", 200, nullable: true)
+                .Build();
+
+            byte[] log = BuildSyntheticLog((byte)LogOperation.DeleteRows, out _);
+            var results = new LogScanner(new[] { identitySchema }).Scan(log);
+
+            string script = RecoveryScriptWriter.BuildRestoreDeletedScript(results);
+
             Assert.Contains("SET IDENTITY_INSERT [dbo].[Employees] ON;", script);
+            Assert.Contains("SET IDENTITY_INSERT [dbo].[Employees] OFF;", script);
         }
     }
 }
