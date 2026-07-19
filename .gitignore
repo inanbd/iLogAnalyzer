@@ -1,0 +1,43 @@
+# Build output
+bin/
+obj/
+[Dd]ebug/
+[Rr]elease/
+x64/
+x86/
+[Ww][Ii][Nn]32/
+[Aa][Rr][Mm]/
+[Aa][Rr][Mm]64/
+*.user
+*.suo
+.vs/
+
+# .NET
+project.lock.json
+project.fragment.lock.json
+artifacts/
+
+# Rider / IDE
+.idea/
+*.DotSettings.user
+
+# Test / coverage
+[Tt]est[Rr]esult*/
+coverage*.json
+coverage*.xml
+*.coverage
+*.trx
+
+# Local test fixtures / generated binaries (can be large)
+/artifacts/
+/tools/testdata/generated/
+*.mdf
+*.ldf
+*.ndf
+*.bak
+*.trn
+!docs/**/*.ldf
+
+# OS
+.DS_Store
+Thumbs.db

@@ -1,0 +1,68 @@
+using System.Collections.Generic;
+using SqlLogAnalyzer.Core.Analysis;
+using SqlLogAnalyzer.Core.Logging;
+using SqlLogAnalyzer.Core.Records;
+
+namespace SqlLogAnalyzer.Wpf.ViewModels;
+
+/// <summary>One decoded column shown in the row-detail grid.</summary>
+public sealed class ColumnValueViewModel
+{
+    public ColumnValueViewModel(DecodedColumn column)
+    {
+        Name = column.Name;
+        Type = column.Column.DataType.ToString();
+        Value = column.Value.Display;
+        IsNull = column.Value.IsNull;
+    }
+
+    public string Name { get; }
+    public string Type { get; }
+    public string Value { get; }
+    public bool IsNull { get; }
+}
+
+/// <summary>A reconstructed DML row change shown in the main transactions grid.</summary>
+public sealed class RecoveredRowViewModel
+{
+    private readonly RecoveredRow _row;
+
+    public RecoveredRowViewModel(RecoveredRow row)
+    {
+        _row = row;
+        Columns = new List<ColumnValueViewModel>();
+        foreach (DecodedColumn c in row.Row.Columns)
+        {
+            Columns.Add(new ColumnValueViewModel(c));
+        }
+    }
+
+    public string Operation => LogOperations.Name(_row.Operation);
+    public string Verb => _row.Verb;
+    public string Table => _row.Table.QualifiedName;
+    public string Lsn => _row.Lsn.ToString();
+    public bool SpansSectorBoundary => _row.SpansSectorBoundary;
+    public int ColumnCount => Columns.Count;
+
+    /// <summary>A compact one-line summary of the row's values for the grid.</summary>
+    public string Preview
+    {
+        get
+        {
+            var parts = new List<string>();
+            int shown = 0;
+            foreach (ColumnValueViewModel c in Columns)
+            {
+                if (shown >= 6) { parts.Add("…"); break; }
+                parts.Add($"{c.Name}={c.Value}");
+                shown++;
+            }
+
+            return string.Join(", ", parts);
+        }
+    }
+
+    public IReadOnlyList<ColumnValueViewModel> Columns { get; }
+
+    public RecoveredRow Model => _row;
+}

@@ -1,0 +1,55 @@
+{
+  "tables": [
+    {
+      "name": "Employees",
+      "schema": "dbo",
+      "columns": [
+        { "name": "Id",        "type": "int",              "nullable": false },
+        { "name": "IsActive",  "type": "bit",              "nullable": false },
+        { "name": "Age",       "type": "tinyint",          "nullable": false },
+        { "name": "Score",     "type": "smallint",         "nullable": false },
+        { "name": "Salary",    "type": "money",            "nullable": false },
+        { "name": "Balance",   "type": "decimal", "precision": 18, "scale": 4, "nullable": false },
+        { "name": "Ratio",     "type": "float",            "nullable": false },
+        { "name": "HireDate",  "type": "date",             "nullable": false },
+        { "name": "CreatedAt", "type": "datetime",         "nullable": false },
+        { "name": "RowGuid",   "type": "uniqueidentifier", "nullable": false },
+        { "name": "FirstName", "type": "varchar",  "length": 50, "nullable": false },
+        { "name": "LastName",  "type": "nvarchar", "length": 50, "nullable": false },
+        { "name": "Notes",     "type": "varchar",  "length": 200 }
+      ]
+    },
+    {
+      "name": "TypeSamples",
+      "schema": "dbo",
+      "columns": [
+        { "name": "Id",                "type": "int",              "nullable": false },
+        { "name": "ColBigInt",         "type": "bigint",           "nullable": false },
+        { "name": "ColBit",            "type": "bit",              "nullable": false },
+        { "name": "ColBit2",           "type": "bit",              "nullable": false },
+        { "name": "ColTinyInt",        "type": "tinyint",          "nullable": false },
+        { "name": "ColSmallInt",       "type": "smallint",         "nullable": false },
+        { "name": "ColReal",           "type": "real",             "nullable": false },
+        { "name": "ColFloat",          "type": "float",            "nullable": false },
+        { "name": "ColSmallMoney",     "type": "smallmoney",       "nullable": false },
+        { "name": "ColMoney",          "type": "money",            "nullable": false },
+        { "name": "ColDecimal",        "type": "decimal", "precision": 18, "scale": 4, "nullable": false },
+        { "name": "ColNumeric",        "type": "numeric", "precision": 9,  "scale": 2, "nullable": false },
+        { "name": "ColDate",           "type": "date",             "nullable": false },
+        { "name": "ColTime",           "type": "time", "scale": 7, "nullable": false },
+        { "name": "ColSmallDateTime",  "type": "smalldatetime",    "nullable": false },
+        { "name": "ColDateTime",       "type": "datetime",         "nullable": false },
+        { "name": "ColDateTime2",      "type": "datetime2", "scale": 7, "nullable": false },
+        { "name": "ColDateTimeOffset", "type": "datetimeoffset", "scale": 7, "nullable": false },
+        { "name": "ColGuid",           "type": "uniqueidentifier", "nullable": false },
+        { "name": "ColChar",           "type": "char",  "length": 5, "nullable": false },
+        { "name": "ColNChar",          "type": "nchar", "length": 4, "nullable": false },
+        { "name": "ColBinary",         "type": "binary", "length": 4, "nullable": false },
+        { "name": "ColVarChar",        "type": "varchar",   "length": 50, "nullable": false },
+        { "name": "ColNVarChar",       "type": "nvarchar",  "length": 50, "nullable": false },
+        { "name": "ColVarBinary",      "type": "varbinary", "length": 50, "nullable": false },
+        { "name": "ColNullable",       "type": "varchar",   "length": 10 }
+      ]
+    }
+  ]
+}

@@ -1,0 +1,182 @@
+# SQL Log Analyzer
+
+A tool for analyzing Microsoft SQL Server transaction logs (`.ldf` files and `.trn`
+log backups) **directly at the binary level — no SQL Server required at runtime** — to
+inspect the data changes recorded in the log and **recover deleted rows**.
+
+It is inspired by commercial tools such as *SysTools SQL Log Analyzer*, and aims to
+cover as many of their features as possible with a transparent, open, and
+independently‑verifiable implementation.
+
+> **Status:** working and verified for the core scenarios (see the feature matrix
+> below). The row‑decoding engine is validated byte‑for‑byte against a live SQL
+> Server 2022 instance; the raw `.ldf` reader recovers real deleted rows end‑to‑end.
+> Raw binary parsing of the `.ldf` format is genuinely hard (the format is
+> undocumented) — the [roadmap](docs/ROADMAP.md) is explicit about what is done and
+> what is still a research frontier.
+
+---
+
+## What it does today
+
+- **Opens raw `.ldf` transaction log files and `.trn` log backups** and walks their
+  physical structure (file header page, log blocks, log records) with no dependency on
+  a running SQL Server.
+- **Reconstructs INSERT and DELETE row changes**, decoding every column of each row
+  image into typed, human‑readable values.
+- **Recovers deleted data**: generates a ready‑to‑review T‑SQL script of `INSERT`
+  statements that restore the deleted rows exactly as they were.
+- **Previews changes** in a grid (operation, table, LSN, per‑column values) via a
+  cross‑platform CLI and a Windows WPF desktop app.
+- **Exports** to a SQL recovery script or CSV.
+- **Is honest about uncertainty**: rows whose image crosses a 512‑byte sector boundary
+  (where SQL Server stamps a torn‑write parity byte) are flagged for verification
+  rather than silently returned as (possibly) corrupt.
+
+### Supported column types (all verified against real SQL Server 2022 storage)
+
+`bit` (incl. bit‑packing) · `tinyint` · `smallint` · `int` · `bigint` · `decimal`/`numeric`
+· `smallmoney` · `money` · `real` · `float` · `date` · `time` · `smalldatetime` ·
+`datetime` · `datetime2` · `datetimeoffset` · `uniqueidentifier` · `char` · `varchar` ·
+`nchar` · `nvarchar` · `binary` · `varbinary`. NULLs, empty strings, negatives, and
+Unicode are all covered by the test suite.
+
+---
+
+## Feature matrix vs. SysTools SQL Log Analyzer
+
+| Capability | Status |
+| --- | --- |
+| Open & read offline `.ldf` transaction logs | ✅ Done |
+| Read `.trn` transaction‑log backups | ✅ Done (same reader) |
+| Analyze **INSERT** operations | ✅ Done |
+| Analyze **DELETE** operations | ✅ Done |
+| Recover / roll back deleted records | ✅ Done (INSERT restore script) |
+| Decode all common data types | ✅ Done & verified |
+| Preview grid: operation, table, LSN, column values | ✅ Done |
+| Filter by operation type | ✅ Done |
+| Filter by table | ✅ Done |
+| Export to SQL script | ✅ Done |
+| Export to CSV | ✅ Done |
+| Analyze **UPDATE** (before/after) | 🚧 Operation detected; value‑delta decoding on the [roadmap](docs/ROADMAP.md) |
+| Analyze **DDL** operations | 🚧 Roadmap |
+| Transaction time / login name columns | 🚧 Roadmap (needs `LOP_BEGIN_XACT` parsing) |
+| Filter by date range | 🚧 Roadmap (depends on transaction time) |
+| Export directly to a live database | 🚧 Roadmap (the generated script runs against a live DB today) |
+| Live (online) database analysis via `fn_dblog` | 🚧 Roadmap |
+| Automatic schema discovery from the `.mdf` | 🚧 Roadmap (schema is supplied as JSON today) |
+
+See [`docs/ROADMAP.md`](docs/ROADMAP.md) for details and the reasoning behind each item.
+
+---
+
+## How it works
+
+SQL Server's transaction‑log format is proprietary and undocumented, so this project
+**reverse‑engineers it with a live SQL Server as an oracle**: it generates a log with
+known INSERT/DELETE activity, captures SQL Server's own `fn_dblog()` interpretation as
+ground truth, and builds a decoder that reproduces it from raw bytes. The findings are
+written up in [`docs/LDF-FORMAT.md`](docs/LDF-FORMAT.md).
+
+The pipeline:
+
+1. **`TransactionLogFile`** memory‑maps the `.ldf`/`.trn` and locates log blocks
+   (8 KB header page; blocks at `0x2000 + blockNumber × 512`).
+2. **`LogScanner`** finds physical row images belonging to your table(s), confirms each
+   by locating the enclosing log‑record header (fixed‑length marker + operation code),
+   and reads the operation and LSN.
+3. **`DataRecordParser` + `SqlTypeReader`** decode each row image into typed values —
+   this is the same physical record format a deleted row is stored in.
+4. **`RecoveryScriptWriter`** turns deleted rows back into `INSERT` statements.
+
+Architecture details: [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md).
+
+---
+
+## Getting started
+
+### Prerequisites
+- .NET 8 SDK (for the engine, CLI, and tests — cross‑platform)
+- Windows + .NET 8 Desktop workload (only for the WPF desktop app)
+
+### Build & test (cross‑platform)
+
+```bash
+dotnet build SqlLogAnalyzer.sln
+dotnet test  SqlLogAnalyzer.sln
+```
+
+### Analyze a log from the CLI
+
+You supply a small JSON file describing the table(s) to decode (columns in creation
+order — see [`tools/testdata/recovery_schema.json`](tools/testdata/recovery_schema.json)):
+
+```bash
+dotnet run --project src/SqlLogAnalyzer.Cli -- \
+    path/to/YourDb_log.ldf \
+    --schema your_tables.json \
+    --recover restore_deleted.sql
+```
+
+Output:
+
+```
+Found 11 row change(s): 7 INSERT, 4 DELETE
+
+0000002a:000001c0:0001  LOP_DELETE_ROWS  dbo.Employees
+    Id=2, IsActive=0, Age=45, Score=-50, Salary=7500.5, Balance=0.0001, ...
+...
+Wrote recovery script for 4 deleted row(s) to restore_deleted.sql
+```
+
+### The Windows desktop app
+
+Open **`SqlLogAnalyzer.Desktop.sln`** in Visual Studio on Windows (or
+`dotnet build src/SqlLogAnalyzer.Wpf/SqlLogAnalyzer.Wpf.csproj`) and run. The app:
+Load Schema → Open Log → Scan → preview the grid → **Export Recovery SQL** / **Export CSV**.
+
+---
+
+## Generating your own test data
+
+The whole reverse‑engineering / validation loop is reproducible with Docker
+(see [`tools/testdata/`](tools/testdata/)):
+
+```bash
+# starts SQL Server 2022, creates a DB, inserts & deletes rows, captures ground truth,
+# and copies out RecoveryTest_log.ldf / .mdf / .trn
+docker run -e ACCEPT_EULA=Y -e MSSQL_SA_PASSWORD='L0gAnalyz3r!Pass' -e MSSQL_PID=Developer \
+    -p 1433:1433 --name sqllog -d mcr.microsoft.com/mssql/server:2022-latest
+bash tools/testdata/generate.sh
+```
+
+Then point the CLI at `tools/testdata/generated/RecoveryTest_log.ldf`.
+
+---
+
+## Project layout
+
+```
+src/SqlLogAnalyzer.Core   The parsing/recovery engine (netstandard2.0, no 3rd‑party deps)
+src/SqlLogAnalyzer.Cli    Cross‑platform command‑line front end
+src/SqlLogAnalyzer.Wpf    Windows desktop UI (read & preview, export)
+tests/SqlLogAnalyzer.Tests xUnit tests, incl. real captured row images as fixtures
+tools/testdata            SQL scripts + Docker workflow to generate/validate fixtures
+docs                      Architecture, the reverse‑engineered format, and the roadmap
+```
+
+---
+
+## Important limitations & safety
+
+- **Review recovery scripts before running them.** They are wrapped in `BEGIN TRAN`
+  with a commented `COMMIT` so you can verify first.
+- Rows flagged **“crosses sector boundary”** (⚠ in the UI) have one byte that may be a
+  torn‑write stamp — verify those specific rows.
+- You must provide the correct table **schema** (column order and types). An incorrect
+  schema yields incorrect decoding.
+- `text`/`ntext`/`image` and off‑row LOB / row‑overflow data are not decoded in‑log yet.
+
+## License
+
+See [`LICENSE`](LICENSE).

@@ -1,0 +1,92 @@
+<Window x:Class="SqlLogAnalyzer.Wpf.MainWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:conv="clr-namespace:SqlLogAnalyzer.Wpf.Converters"
+        Title="SQL Log Analyzer" Height="720" Width="1180"
+        WindowStartupLocation="CenterScreen">
+    <Window.Resources>
+        <conv:BoolToBrushConverter x:Key="DeleteRowBrush" TrueBrush="#FFF6E5E5" FalseBrush="Transparent" />
+        <conv:BoolToBrushConverter x:Key="WarnBrush" TrueBrush="#FFB00020" FalseBrush="Transparent" />
+    </Window.Resources>
+
+    <DockPanel>
+        <!-- Toolbar -->
+        <ToolBarTray DockPanel.Dock="Top">
+            <ToolBar>
+                <Button Content="1. Load Schema…" Command="{Binding OpenSchemaCommand}" ToolTip="Load a JSON file describing the table(s) to decode" />
+                <Button Content="2. Open Log (.ldf/.trn)…" Command="{Binding OpenLogCommand}" ToolTip="Open a transaction log file or log backup" />
+                <Button Content="Scan" Command="{Binding ScanCommand}" FontWeight="Bold" />
+                <Separator />
+                <Button Content="Export Recovery SQL…" Command="{Binding ExportRecoveryCommand}" ToolTip="Generate INSERT statements that restore deleted rows" />
+                <Button Content="Export CSV…" Command="{Binding ExportCsvCommand}" />
+            </ToolBar>
+            <ToolBar>
+                <CheckBox Content="INSERTs" IsChecked="{Binding ShowInserts}" VerticalAlignment="Center" Margin="4,0" />
+                <CheckBox Content="DELETEs" IsChecked="{Binding ShowDeletes}" VerticalAlignment="Center" Margin="4,0" />
+                <Separator />
+                <TextBlock Text="Table:" VerticalAlignment="Center" Margin="4,0" />
+                <ComboBox Width="180" ItemsSource="{Binding TableFilters}" SelectedItem="{Binding TableFilter}" />
+            </ToolBar>
+        </ToolBarTray>
+
+        <!-- Status bar -->
+        <StatusBar DockPanel.Dock="Bottom">
+            <StatusBarItem>
+                <TextBlock Style="{StaticResource StatusBarText}" Text="{Binding StatusText}" />
+            </StatusBarItem>
+        </StatusBar>
+
+        <!-- Main content: transactions grid over a detail grid -->
+        <Grid Margin="6">
+            <Grid.RowDefinitions>
+                <RowDefinition Height="3*" />
+                <RowDefinition Height="Auto" />
+                <RowDefinition Height="2*" />
+            </Grid.RowDefinitions>
+
+            <DataGrid Grid.Row="0"
+                      ItemsSource="{Binding Rows}"
+                      SelectedItem="{Binding SelectedRow}"
+                      AutoGenerateColumns="False" IsReadOnly="True"
+                      GridLinesVisibility="Horizontal" HeadersVisibility="Column"
+                      SelectionMode="Single" CanUserResizeRows="False">
+                <DataGrid.RowStyle>
+                    <Style TargetType="DataGridRow">
+                        <Setter Property="Background" Value="{Binding SpansSectorBoundary, Converter={StaticResource DeleteRowBrush}}" />
+                    </Style>
+                </DataGrid.RowStyle>
+                <DataGrid.Columns>
+                    <DataGridTextColumn Header="Operation" Binding="{Binding Operation}" Width="150" />
+                    <DataGridTextColumn Header="Table" Binding="{Binding Table}" Width="160" />
+                    <DataGridTextColumn Header="LSN" Binding="{Binding Lsn}" Width="200" FontFamily="Consolas" />
+                    <DataGridTextColumn Header="Cols" Binding="{Binding ColumnCount}" Width="50" />
+                    <DataGridTemplateColumn Header="!" Width="30" ToolTipService.ToolTip="Row crosses a sector boundary; verify one byte">
+                        <DataGridTemplateColumn.CellTemplate>
+                            <DataTemplate>
+                                <TextBlock Text="⚠" HorizontalAlignment="Center"
+                                           Foreground="{Binding SpansSectorBoundary, Converter={StaticResource WarnBrush}}" />
+                            </DataTemplate>
+                        </DataGridTemplateColumn.CellTemplate>
+                    </DataGridTemplateColumn>
+                    <DataGridTextColumn Header="Preview" Binding="{Binding Preview}" Width="*" />
+                </DataGrid.Columns>
+            </DataGrid>
+
+            <GridSplitter Grid.Row="1" Height="5" HorizontalAlignment="Stretch" Background="#FFE0E0E0" />
+
+            <DockPanel Grid.Row="2">
+                <TextBlock DockPanel.Dock="Top" Margin="2,4" FontWeight="Bold"
+                           Text="Selected row — reconstructed column values" />
+                <DataGrid ItemsSource="{Binding SelectedRow.Columns}"
+                          AutoGenerateColumns="False" IsReadOnly="True"
+                          GridLinesVisibility="All" HeadersVisibility="Column">
+                    <DataGrid.Columns>
+                        <DataGridTextColumn Header="Column" Binding="{Binding Name}" Width="220" />
+                        <DataGridTextColumn Header="Type" Binding="{Binding Type}" Width="140" />
+                        <DataGridTextColumn Header="Value" Binding="{Binding Value}" Width="*" FontFamily="Consolas" />
+                    </DataGrid.Columns>
+                </DataGrid>
+            </DockPanel>
+        </Grid>
+    </DockPanel>
+</Window>

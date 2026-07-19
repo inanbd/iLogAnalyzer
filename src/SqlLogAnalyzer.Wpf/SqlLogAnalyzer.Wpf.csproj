@@ -1,0 +1,24 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!--
+    Windows-only desktop UI. It is intentionally NOT part of SqlLogAnalyzer.sln so the
+    cross-platform build/test stays green on Linux/macOS. Open SqlLogAnalyzer.Desktop.sln
+    on Windows (or `dotnet build` this csproj on Windows) to build the app.
+  -->
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net8.0-windows</TargetFramework>
+    <LangVersion>latest</LangVersion>
+    <Nullable>enable</Nullable>
+    <UseWPF>true</UseWPF>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <AssemblyName>SqlLogAnalyzer</AssemblyName>
+    <RootNamespace>SqlLogAnalyzer.Wpf</RootNamespace>
+    <ApplicationManifest>app.manifest</ApplicationManifest>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\SqlLogAnalyzer.Core\SqlLogAnalyzer.Core.csproj" />
+  </ItemGroup>
+
+</Project>

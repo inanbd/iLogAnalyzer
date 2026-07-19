@@ -1,0 +1,76 @@
+# Architecture
+
+## Design goals
+
+1. **The decoder is the crown jewel and must be trustworthy.** The physical‑record and
+   type decoders live in `SqlLogAnalyzer.Core` with **no third‑party dependencies**
+   (only first‑party `System.Memory` and `System.Text.Json`), so they can be audited
+   and unit‑tested in isolation against real SQL Server bytes.
+2. **The engine is reusable across front ends.** The same `Core` library backs the
+   cross‑platform CLI and the Windows WPF app. `Core` targets `netstandard2.0` so it can
+   also be consumed from .NET Framework hosts.
+3. **Honesty over false confidence.** Where the raw format is uncertain (e.g. sector
+   parity stamps), the engine flags the result rather than silently returning
+   possibly‑wrong data.
+
+## Layers (bottom to top)
+
+```
+Primitives      SpanReader, Hex            little-endian byte reading
+   │
+Schema          SqlDataType, ColumnSchema, TableSchema, SchemaJsonLoader
+   │            (what a table looks like physically)
+TypeSystem      SqlValue, SqlTypeReader    raw bytes  ->  typed values
+   │
+Records         DataRecordParser, DataRecord   row image  ->  columns
+   │            (the physical FixedVar record format)
+Logging         TransactionLogFile, LogBlock, LogSequenceNumber, LogOperation
+   │            (the .ldf container + log-record framing)
+Analysis        LogScanner, LogAnalyzer, RecoveredRow, RecoveryScriptWriter
+                (find + classify + decode + recover)
+```
+
+Each layer depends only on the ones below it.
+
+### Core types
+
+| Type | Responsibility |
+| --- | --- |
+| `SpanReader` | Forward‑only little‑endian reader over `ReadOnlySpan<byte>`. |
+| `TableSchema` / `ColumnSchema` | Physical description of a table (column order, fixed vs. variable, storage sizes). Built fluently or from JSON. |
+| `SqlTypeReader` | Decodes one column's bytes to a `SqlValue` (typed value + display + `ToSqlLiteral`). |
+| `DataRecordParser` | Decodes a full physical record (status bits → fixed region → NULL bitmap → variable region), incl. bit‑packing and the column‑count clamp. |
+| `TransactionLogFile` | Loads a `.ldf`/`.trn`, exposes bytes and enumerates log blocks. |
+| `LogScanner` | Finds row images for known tables, confirms them via the log‑record header, and returns `RecoveredRow`s with operation + LSN. |
+| `RecoveryScriptWriter` | Emits `INSERT` statements that restore deleted rows. |
+| `LogAnalyzer` | Convenience façade: register tables, analyze a file, get an `AnalysisResult`. |
+
+## Why a "scanner" rather than a strict sequential parser?
+
+Fully parsing every `LOP_*` log record — across SQL Server versions, compression modes,
+and page types — is the multi‑year effort commercial vendors have invested in. Rather
+than claim that, the scanner takes a **precision‑first** approach that is fully
+validated for the DML‑recovery use case:
+
+1. Find a byte run that is structurally a physical data record for one of the known
+   tables (status byte + fixed‑region size match).
+2. Confirm it by locating the enclosing DML log‑record header (fixed‑length marker +
+   operation code + context). This eliminates false positives and yields the operation
+   and LSN.
+3. Decode with the verified `DataRecordParser`.
+
+This trades some recall (records whose header we can't frame are skipped) for high
+precision and correctness — the right trade for data recovery, where a wrong row is
+worse than a missing one. Recall improvements are tracked in the [roadmap](ROADMAP.md).
+
+## Testing strategy
+
+- **Golden bytes.** Real row images captured from SQL Server 2022 (`fn_dblog`) are
+  committed as a fixture (`tests/…/Fixtures/real_row_images.txt`) and decoded in tests
+  that assert the exact inserted values — every supported type, plus NULLs, empties,
+  negatives, Unicode, and both deleted rows.
+- **Synthetic log.** `LogScannerTests` builds an in‑memory log (header page + a minimal
+  valid log‑record header + a real row image) so the scanner's framing is covered
+  without committing a multi‑megabyte `.ldf`.
+- **Reproducible oracle.** `tools/testdata/` regenerates everything from a Dockerized
+  SQL Server, so the fixtures can be refreshed and the format claims re‑verified.

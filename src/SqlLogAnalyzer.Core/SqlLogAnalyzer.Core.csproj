@@ -1,0 +1,29 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <!-- netstandard2.0 keeps the engine consumable from the WPF (net8.0-windows)
+         app, the cross-platform CLI, and older .NET Framework hosts alike.
+         The parsing engine deliberately has ZERO third-party dependencies so it
+         can be audited and unit-tested in isolation. -->
+    <TargetFramework>netstandard2.0</TargetFramework>
+    <LangVersion>latest</LangVersion>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>disable</ImplicitUsings>
+    <GenerateDocumentationFile>true</GenerateDocumentationFile>
+    <!-- 1591/1573/1572: do not require XML docs on every self-descriptive fluent helper. -->
+    <NoWarn>$(NoWarn);1591;1573;1572</NoWarn>
+    <AssemblyName>SqlLogAnalyzer.Core</AssemblyName>
+    <RootNamespace>SqlLogAnalyzer.Core</RootNamespace>
+    <TreatWarningsAsErrors>false</TreatWarningsAsErrors>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <!-- Both are first-party Microsoft packages. System.Memory brings
+         Span<T>/ReadOnlySpan<T> to netstandard2.0; System.Text.Json backs the
+         optional JSON schema loader. The physical decoder itself uses neither
+         beyond spans, so the parsing core stays auditable. -->
+    <PackageReference Include="System.Memory" Version="4.5.5" />
+    <PackageReference Include="System.Text.Json" Version="8.0.5" />
+  </ItemGroup>
+
+</Project>
