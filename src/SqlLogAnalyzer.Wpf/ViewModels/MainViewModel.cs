@@ -72,12 +72,16 @@ public sealed class MainViewModel : ObservableObject
 
     private void OpenSchema()
     {
-        var dialog = new OpenFileDialog { Filter = "Schema JSON (*.json)|*.json|All files (*.*)|*.*", Title = "Open table schema" };
+        var dialog = new OpenFileDialog
+        {
+            Filter = "Schema (*.json;*.sql)|*.json;*.sql|Schema JSON (*.json)|*.json|CREATE TABLE script (*.sql)|*.sql|All files (*.*)|*.*",
+            Title = "Open table schema (JSON or CREATE TABLE script)",
+        };
         if (dialog.ShowDialog() != true) return;
 
         try
         {
-            _schemas = SchemaJsonLoader.LoadFile(dialog.FileName);
+            _schemas = SchemaLoader.LoadFile(dialog.FileName);
             SchemaPath = dialog.FileName;
             StatusText = $"Loaded {_schemas.Count} table schema(s). Now open a transaction log.";
         }

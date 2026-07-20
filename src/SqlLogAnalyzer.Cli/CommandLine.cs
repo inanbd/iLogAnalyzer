@@ -59,7 +59,7 @@ internal sealed class CommandLine
         }
 
         if (log is null) throw new ArgumentException("A transaction log file (.ldf/.trn) path is required.");
-        if (schema is null) throw new ArgumentException("A --schema <file.json> is required so row images can be decoded.");
+        if (schema is null) throw new ArgumentException("A --schema <file.json|file.sql> is required so row images can be decoded.");
 
         return new CommandLine
         {
@@ -89,7 +89,8 @@ USAGE:
   sqlloganalyzer <logfile> --schema <schema.json> [options]
 
 OPTIONS:
-  -s, --schema <file>     JSON describing the table(s) to decode (required)
+  -s, --schema <file>     Table schema: a JSON descriptor or a CREATE TABLE
+                          .sql script (required)
   -r, --recover <file>    Write an INSERT script that restores deleted rows
       --deletes-only      Only report DELETE operations
       --from <datetime>   Only changes whose transaction began at/after this time

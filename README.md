@@ -119,15 +119,25 @@ dotnet test  SqlLogAnalyzer.sln
 
 ### Analyze a log from the CLI
 
-You supply a small JSON file describing the table(s) to decode (columns in creation
-order — see [`tools/testdata/recovery_schema.json`](tools/testdata/recovery_schema.json)):
+You tell it which table(s) to decode with a schema file — either a **`CREATE TABLE`
+script** (the DDL you probably already have) or a small **JSON** descriptor. Columns are
+taken in declared order.
 
 ```bash
+# Point --schema at your CREATE TABLE .sql ...
 dotnet run --project src/SqlLogAnalyzer.Cli -- \
     path/to/YourDb_log.ldf \
-    --schema your_tables.json \
+    --schema path/to/create_tables.sql \
     --recover restore_deleted.sql
+
+# ... or at a JSON descriptor (see tools/testdata/recovery_schema.json)
+dotnet run --project src/SqlLogAnalyzer.Cli -- YourDb_log.ldf --schema your_tables.json
 ```
+
+The DDL parser handles bracketed / schema-qualified names, `IDENTITY`, typed facets
+(`decimal(18,4)`, `nvarchar(50)`, `time(0)`, `varchar(max)`), comments and batch
+separators, and ignores non-`CREATE TABLE` statements and table-level constraints — so
+you can point it straight at your real schema script.
 
 Output:
 

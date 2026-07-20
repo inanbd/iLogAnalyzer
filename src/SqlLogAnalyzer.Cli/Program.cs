@@ -35,7 +35,7 @@ internal static class Program
 
     private static int Analyze(CommandLine options)
     {
-        IReadOnlyList<TableSchema> tables = SchemaJsonLoader.LoadFile(options.SchemaPath);
+        IReadOnlyList<TableSchema> tables = SchemaLoader.LoadFile(options.SchemaPath);
         Console.WriteLine($"Loaded {tables.Count} table schema(s) from {options.SchemaPath}");
 
         var analyzer = new LogAnalyzer().AddTables(tables);
