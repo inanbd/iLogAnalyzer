@@ -31,14 +31,22 @@ namespace SqlLogAnalyzer.Core.Analysis
         }
 
         /// <summary>Opens and scans a transaction log file (.ldf) or log backup (.trn).</summary>
-        public AnalysisResult AnalyzeFile(string path, ScanOptions? options = null)
+        public AnalysisResult AnalyzeFile(
+            string path,
+            ScanOptions? options = null,
+            IProgress<ScanProgress>? progress = null,
+            System.Threading.CancellationToken cancellationToken = default)
         {
             TransactionLogFile log = TransactionLogFile.Open(path);
-            return Analyze(log, options);
+            return Analyze(log, options, progress, cancellationToken);
         }
 
         /// <summary>Scans an already-opened transaction log.</summary>
-        public AnalysisResult Analyze(TransactionLogFile log, ScanOptions? options = null)
+        public AnalysisResult Analyze(
+            TransactionLogFile log,
+            ScanOptions? options = null,
+            IProgress<ScanProgress>? progress = null,
+            System.Threading.CancellationToken cancellationToken = default)
         {
             if (_tables.Count == 0)
             {
@@ -51,7 +59,7 @@ namespace SqlLogAnalyzer.Core.Analysis
 
             // One pass over the log (streamed in windows for large files), collecting row
             // images, UPDATE deltas and transaction metadata together.
-            RawScanResult scan = scanner.ScanAll(log, options);
+            RawScanResult scan = scanner.ScanAll(log, options, progress, cancellationToken);
             IReadOnlyList<RecoveredRow> rows = scan.Rows;
             IReadOnlyList<RawRowModification> mods = scan.Modifications;
             IReadOnlyDictionary<TransactionId, TransactionInfo> transactions = scan.Transactions;

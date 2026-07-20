@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Threading;
 using SqlLogAnalyzer.Core.Logging;
 using SqlLogAnalyzer.Core.Records;
 using SqlLogAnalyzer.Core.Schema;
@@ -111,7 +112,11 @@ namespace SqlLogAnalyzer.Core.Analysis
         // ---- Public entry points ------------------------------------------------------
 
         /// <summary>Scans a log (file-backed or in-memory) for images, modifications and transactions in one pass.</summary>
-        public RawScanResult ScanAll(TransactionLogFile log, ScanOptions? options = null)
+        public RawScanResult ScanAll(
+            TransactionLogFile log,
+            ScanOptions? options = null,
+            IProgress<ScanProgress>? progress = null,
+            CancellationToken cancellationToken = default)
         {
             if (log == null) throw new ArgumentNullException(nameof(log));
             options ??= new ScanOptions();
@@ -119,11 +124,13 @@ namespace SqlLogAnalyzer.Core.Analysis
 
             if (log.TryGetMemory(out ReadOnlyMemory<byte> memory))
             {
+                progress?.Report(new ScanProgress(0, log.Length, 0, 0));
                 ScanSpan(memory.Span, 0, ClampStart(memory.Length), memory.Length, options, acc);
+                progress?.Report(new ScanProgress(log.Length, log.Length, acc.Rows.Count, acc.Modifications.Count));
             }
             else
             {
-                ScanFileInWindows(log.FilePath, log.Length, options, acc);
+                ScanFileInWindows(log.FilePath, log.Length, options, acc, progress, cancellationToken);
             }
 
             return acc;
@@ -165,15 +172,21 @@ namespace SqlLogAnalyzer.Core.Analysis
             ScanTransactionsInto(span, from, to, acc.Transactions);
         }
 
-        private void ScanFileInWindows(string path, long fileLength, ScanOptions options, RawScanResult acc)
+        private void ScanFileInWindows(
+            string path, long fileLength, ScanOptions options, RawScanResult acc,
+            IProgress<ScanProgress>? progress, CancellationToken cancellationToken)
         {
             int windowStep = _windowStep;
             var buffer = new byte[BackContext + windowStep + _forwardContext];
             using var fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read,
                 bufferSize: 1 << 20, FileOptions.SequentialScan);
 
+            progress?.Report(new ScanProgress(0, fileLength, 0, 0));
+
             for (long win = TransactionLogFile.HeaderPageSize; win < fileLength; win += windowStep)
             {
+                cancellationToken.ThrowIfCancellationRequested();
+
                 long readStart = Math.Max(0, win - BackContext);
                 long readEnd = Math.Min(fileLength, win + (long)windowStep + _forwardContext);
                 int length = (int)(readEnd - readStart);
@@ -185,6 +198,9 @@ namespace SqlLogAnalyzer.Core.Analysis
                 int from = (int)(win - readStart);
                 int to = (int)(Math.Min(win + (long)windowStep, fileLength) - readStart);
                 ScanSpan(span, readStart, from, to, options, acc);
+
+                long scanned = Math.Min(win + (long)windowStep, fileLength);
+                progress?.Report(new ScanProgress(scanned, fileLength, acc.Rows.Count, acc.Modifications.Count));
             }
         }
 

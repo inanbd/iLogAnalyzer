@@ -169,7 +169,10 @@ Open **`SqlLogAnalyzer.Desktop.sln`** in Visual Studio on Windows (or
    works, brackets and all) or JSON into the text box and click **Apply Schema**, click
    **Load Example** to see the format, or **Load from File…**. The panel reports which
    tables were loaded (or tells you if none were found).
-2. **Open Log** (`.ldf`/`.trn`) → **Scan**.
+2. **Open Log** (`.ldf`/`.trn`) → **Scan**. The scan runs on a background thread, so the
+   window stays responsive: a loader overlay shows a live, byte‑accurate progress bar
+   (and running row/change counts) with a **Cancel** button — a multi‑gigabyte `.ldf`
+   no longer freezes the UI.
 3. Preview the grid (time, operation, table, values), the **Column updates** tab, then
    **Export Recovery SQL** / **Export UPDATE Rollback** / **Export CSV**.
 

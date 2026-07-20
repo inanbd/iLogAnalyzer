@@ -7,8 +7,10 @@
     <Window.Resources>
         <conv:BoolToBrushConverter x:Key="DeleteRowBrush" TrueBrush="#FFF6E5E5" FalseBrush="Transparent" />
         <conv:BoolToBrushConverter x:Key="WarnBrush" TrueBrush="#FFB00020" FalseBrush="Transparent" />
+        <BooleanToVisibilityConverter x:Key="BoolToVis" />
     </Window.Resources>
 
+    <Grid>
     <DockPanel>
         <!-- Toolbar -->
         <ToolBarTray DockPanel.Dock="Top">
@@ -123,4 +125,23 @@
             </TabControl>
         </Grid>
     </DockPanel>
+
+    <!-- Busy overlay: covers the window and blocks input while a scan runs. -->
+    <Border Panel.ZIndex="100"
+            Visibility="{Binding IsBusy, Converter={StaticResource BoolToVis}}"
+            Background="#B0202020">
+        <Border Background="White" CornerRadius="8" Padding="26" Width="480"
+                VerticalAlignment="Center" HorizontalAlignment="Center">
+            <StackPanel>
+                <TextBlock Text="Scanning transaction log…" FontSize="16" FontWeight="Bold" Margin="0,0,0,14" />
+                <ProgressBar Height="24" Minimum="0" Maximum="100" Value="{Binding ScanProgressPercent}" />
+                <TextBlock Text="{Binding ScanProgressPercent, StringFormat={}{0:0.0}%}"
+                           HorizontalAlignment="Center" Margin="0,4,0,0" FontFamily="Consolas" />
+                <TextBlock Text="{Binding StatusText}" TextWrapping="Wrap" Margin="0,12,0,0" MinHeight="48" />
+                <Button Content="Cancel" Command="{Binding CancelCommand}"
+                        HorizontalAlignment="Right" Margin="0,16,0,0" Padding="18,5" />
+            </StackPanel>
+        </Border>
+    </Border>
+    </Grid>
 </Window>

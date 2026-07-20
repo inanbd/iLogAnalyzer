@@ -47,6 +47,9 @@ CREATE TABLE [dbo].[Employees](
     private bool _showInserts = true;
     private bool _showDeletes = true;
     private string _tableFilter = "(all tables)";
+    private bool _isBusy;
+    private double _scanProgressPercent;
+    private CancellationTokenSource? _cts;
 
     public MainViewModel()
     {
@@ -54,14 +57,15 @@ CREATE TABLE [dbo].[Employees](
         Updates = new ObservableCollection<UpdateEventViewModel>();
         TableFilters = new ObservableCollection<string> { "(all tables)" };
 
-        OpenSchemaCommand = new RelayCommand(OpenSchema);
-        ApplySchemaTextCommand = new RelayCommand(ApplySchemaText);
-        LoadExampleCommand = new RelayCommand(() => SchemaText = ExampleSchema);
-        OpenLogCommand = new RelayCommand(OpenLog, () => _schemas.Count > 0);
-        ScanCommand = new RelayCommand(Scan, () => _logPath is not null && _schemas.Count > 0);
-        ExportRecoveryCommand = new RelayCommand(ExportRecovery, () => DeleteCount > 0);
-        ExportRevertUpdatesCommand = new RelayCommand(ExportRevertUpdates, () => _updateEvents.Count > 0);
-        ExportCsvCommand = new RelayCommand(ExportCsv, () => _allRows.Count > 0);
+        OpenSchemaCommand = new RelayCommand(OpenSchema, () => !IsBusy);
+        ApplySchemaTextCommand = new RelayCommand(ApplySchemaText, () => !IsBusy);
+        LoadExampleCommand = new RelayCommand(() => SchemaText = ExampleSchema, () => !IsBusy);
+        OpenLogCommand = new RelayCommand(OpenLog, () => _schemas.Count > 0 && !IsBusy);
+        ScanCommand = new RelayCommand(async () => await ScanAsync(), () => _logPath is not null && _schemas.Count > 0 && !IsBusy);
+        CancelCommand = new RelayCommand(() => _cts?.Cancel(), () => IsBusy);
+        ExportRecoveryCommand = new RelayCommand(ExportRecovery, () => DeleteCount > 0 && !IsBusy);
+        ExportRevertUpdatesCommand = new RelayCommand(ExportRevertUpdates, () => _updateEvents.Count > 0 && !IsBusy);
+        ExportCsvCommand = new RelayCommand(ExportCsv, () => _allRows.Count > 0 && !IsBusy);
     }
 
     public ObservableCollection<RecoveredRowViewModel> Rows { get; }
@@ -73,6 +77,7 @@ CREATE TABLE [dbo].[Employees](
     public ICommand LoadExampleCommand { get; }
     public ICommand OpenLogCommand { get; }
     public ICommand ScanCommand { get; }
+    public ICommand CancelCommand { get; }
     public ICommand ExportRecoveryCommand { get; }
     public ICommand ExportRevertUpdatesCommand { get; }
     public ICommand ExportCsvCommand { get; }
@@ -86,6 +91,22 @@ CREATE TABLE [dbo].[Employees](
 
     /// <summary>A short description of the currently loaded schema (table names + column counts).</summary>
     public string SchemaSummary { get => _schemaSummary; private set => SetProperty(ref _schemaSummary, value); }
+
+    /// <summary>True while a scan is running — drives the busy overlay and disables actions.</summary>
+    public bool IsBusy
+    {
+        get => _isBusy;
+        private set
+        {
+            if (SetProperty(ref _isBusy, value))
+            {
+                CommandManager.InvalidateRequerySuggested();
+            }
+        }
+    }
+
+    /// <summary>Scan progress, 0..100, for the progress bar.</summary>
+    public double ScanProgressPercent { get => _scanProgressPercent; private set => SetProperty(ref _scanProgressPercent, value); }
 
     public RecoveredRowViewModel? SelectedRow
     {
@@ -172,55 +193,98 @@ CREATE TABLE [dbo].[Employees](
         if (dialog.ShowDialog() != true) return;
 
         LogPath = dialog.FileName;
-        StatusText = $"Opened {Path.GetFileName(dialog.FileName)}. Click Scan to analyze.";
-        Scan();
+        StatusText = $"Opened {Path.GetFileName(dialog.FileName)}. Scanning…";
+        _ = ScanAsync();
     }
 
-    private void Scan()
+    /// <summary>
+    /// Runs the scan on a background thread so the UI stays responsive on a large log,
+    /// reporting byte-accurate progress and honoring cancellation.
+    /// </summary>
+    private async Task ScanAsync()
     {
-        if (_logPath is null || _schemas.Count == 0) return;
+        if (_logPath is null || _schemas.Count == 0 || IsBusy) return;
+
+        string path = _logPath;
+        IReadOnlyList<TableSchema> schemas = _schemas;
+        using var cts = new CancellationTokenSource();
+        _cts = cts;
+        IsBusy = true;
+        ScanProgressPercent = 0;
+
+        var progress = new Progress<ScanProgress>(p =>
+        {
+            ScanProgressPercent = p.Fraction * 100.0;
+            StatusText = $"Scanning… {Bytes(p.BytesScanned)} / {Bytes(p.TotalBytes)} ({p.Fraction:P1}) — " +
+                         $"{p.RowImagesFound:N0} row image(s), {p.ModificationsFound:N0} change(s) so far. Click Cancel to stop.";
+        });
 
         try
         {
-            StatusText = "Scanning…";
-            var analyzer = new LogAnalyzer().AddTables(_schemas);
-            AnalysisResult result = analyzer.AnalyzeFile(_logPath);
+            AnalysisResult result = await Task.Run(
+                () => new LogAnalyzer().AddTables(schemas).AnalyzeFile(path, options: null, progress, cts.Token),
+                cts.Token);
 
-            _allRows.Clear();
-            var tables = new SortedSet<string>();
-            foreach (RecoveredRow r in result.Rows)
-            {
-                _allRows.Add(new RecoveredRowViewModel(r, result.TransactionFor(r.TransactionId)));
-                tables.Add(r.Table.QualifiedName);
-            }
-
-            _updateEvents.Clear();
-            Updates.Clear();
-            foreach (UpdateEvent u in result.Updates)
-            {
-                _updateEvents.Add(u);
-                Updates.Add(new UpdateEventViewModel(u, result.TransactionFor(u.TransactionId)));
-            }
-
-            InsertCount = result.InsertCount;
-            DeleteCount = result.DeleteCount;
-            OnPropertyChanged(nameof(InsertCount));
-            OnPropertyChanged(nameof(DeleteCount));
-
-            TableFilters.Clear();
-            TableFilters.Add("(all tables)");
-            foreach (string t in tables) TableFilters.Add(t);
-            _tableFilter = "(all tables)";
-            OnPropertyChanged(nameof(TableFilter));
-
-            ApplyFilter();
-            StatusText = $"Found {result.Rows.Count} row image(s): {InsertCount} INSERT, {DeleteCount} DELETE; " +
-                         $"{result.UpdateCount} column update(s). {DeleteCount} deleted row(s) can be recovered.";
+            PopulateResults(result);
+            StatusText = $"Found {result.Rows.Count:N0} row image(s): {result.InsertCount:N0} INSERT, " +
+                         $"{result.DeleteCount:N0} DELETE; {result.UpdateCount:N0} column update(s). " +
+                         $"{result.DeleteCount:N0} deleted row(s) can be recovered.";
+        }
+        catch (OperationCanceledException)
+        {
+            StatusText = "Scan cancelled.";
         }
         catch (Exception ex)
         {
             StatusText = $"Scan failed: {ex.Message}";
         }
+        finally
+        {
+            IsBusy = false;
+            ScanProgressPercent = 0;
+            _cts = null;
+        }
+    }
+
+    private void PopulateResults(AnalysisResult result)
+    {
+        _allRows.Clear();
+        var tables = new SortedSet<string>();
+        foreach (RecoveredRow r in result.Rows)
+        {
+            _allRows.Add(new RecoveredRowViewModel(r, result.TransactionFor(r.TransactionId)));
+            tables.Add(r.Table.QualifiedName);
+        }
+
+        _updateEvents.Clear();
+        Updates.Clear();
+        foreach (UpdateEvent u in result.Updates)
+        {
+            _updateEvents.Add(u);
+            Updates.Add(new UpdateEventViewModel(u, result.TransactionFor(u.TransactionId)));
+        }
+
+        InsertCount = result.InsertCount;
+        DeleteCount = result.DeleteCount;
+        OnPropertyChanged(nameof(InsertCount));
+        OnPropertyChanged(nameof(DeleteCount));
+
+        TableFilters.Clear();
+        TableFilters.Add("(all tables)");
+        foreach (string t in tables) TableFilters.Add(t);
+        _tableFilter = "(all tables)";
+        OnPropertyChanged(nameof(TableFilter));
+
+        ApplyFilter();
+    }
+
+    private static string Bytes(long value)
+    {
+        string[] units = { "B", "KB", "MB", "GB", "TB" };
+        double v = value;
+        int u = 0;
+        while (v >= 1024 && u < units.Length - 1) { v /= 1024; u++; }
+        return $"{v:0.#} {units[u]}";
     }
 
     private void ApplyFilter()
