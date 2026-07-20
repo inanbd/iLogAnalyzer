@@ -25,6 +25,10 @@ so progress stays honest and verifiable against the SQL Server oracle in
   table & operation filters.
 - Sector‑boundary awareness (flags rows affected by torn‑write parity stamps).
 - Graceful handling of non‑log input (`.mdf`, random bytes) with zero false positives.
+- **Very large logs**: streamed window scanning in a fixed memory footprint (a 3 GB file
+  scans in ~90 MB RAM), so files well beyond the 2 GB `byte[]` limit — up to hundreds of
+  GB — are supported.
+- Table schema from a `CREATE TABLE` script (incl. SSMS output) or JSON, file or pasted.
 
 ## Near term 🚧
 
@@ -62,8 +66,9 @@ so progress stays honest and verifiable against the SQL Server oracle in
 12. **Version breadth.** Verify the format across SQL Server 2012–2022 and note any
     differences (the physical record format has been stable for years, but this should
     be proven, not assumed).
-13. **Performance.** Memory‑map very large `.ldf` files instead of loading them whole;
-    parallelize scanning.
+13. **Performance.** Large `.ldf` files are already streamed in bounded windows (fixed
+    memory, single I/O pass) so hundreds‑of‑GB logs work. Remaining: parallelize the scan
+    across windows and add SIMD/Boyer‑Moore prefiltering to speed the byte walk.
 
 ## Non‑goals
 - Bypassing security or licensing on databases you are not authorized to access. This

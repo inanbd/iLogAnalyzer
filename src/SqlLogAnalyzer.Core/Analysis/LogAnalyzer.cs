@@ -48,9 +48,13 @@ namespace SqlLogAnalyzer.Core.Analysis
 
             options ??= new ScanOptions();
             var scanner = new LogScanner(_tables);
-            IReadOnlyList<RecoveredRow> rows = scanner.Scan(log, options);
-            IReadOnlyList<RawRowModification> mods = scanner.ScanModifications(log.Bytes.Span);
-            IReadOnlyDictionary<TransactionId, TransactionInfo> transactions = scanner.ScanTransactions(log.Bytes.Span);
+
+            // One pass over the log (streamed in windows for large files), collecting row
+            // images, UPDATE deltas and transaction metadata together.
+            RawScanResult scan = scanner.ScanAll(log, options);
+            IReadOnlyList<RecoveredRow> rows = scan.Rows;
+            IReadOnlyList<RawRowModification> mods = scan.Modifications;
+            IReadOnlyDictionary<TransactionId, TransactionInfo> transactions = scan.Transactions;
 
             var updates = new List<UpdateEvent>();
             foreach (TableSchema table in _tables)

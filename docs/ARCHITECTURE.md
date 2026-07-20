@@ -34,6 +34,16 @@ Analysis        LogScanner, LogAnalyzer, RecoveredRow, RawRowModification,
 
 Each layer depends only on the ones below it.
 
+### Scanning very large logs
+
+A `.ldf` can be hundreds of GB — far more than a `byte[]`/`Span` can address (~2 GB) or
+than fits in RAM. So the file is never loaded whole. `LogScanner.ScanAll` streams it in
+bounded, overlapping windows (64 MB of candidate starts per read, plus a small back/forward
+context so a record straddling a window edge is still fully readable and emitted exactly
+once), running the image / MODIFY / BEGIN_XACT detectors together in a **single I/O pass**.
+Memory stays fixed (one reused buffer) regardless of file size; only the matched results
+grow. In-memory buffers (tests, small logs) scan directly with the same detectors.
+
 ### Core types
 
 | Type | Responsibility |
@@ -42,8 +52,8 @@ Each layer depends only on the ones below it.
 | `TableSchema` / `ColumnSchema` | Physical description of a table (column order, fixed vs. variable, storage sizes). Built fluently or from JSON. |
 | `SqlTypeReader` | Decodes one column's bytes to a `SqlValue` (typed value + display + `ToSqlLiteral`). |
 | `DataRecordParser` | Decodes a full physical record (status bits → fixed region → NULL bitmap → variable region), incl. bit‑packing and the column‑count clamp. |
-| `TransactionLogFile` | Loads a `.ldf`/`.trn`, exposes bytes and enumerates log blocks. |
-| `LogScanner` | Finds row images, MODIFY deltas and BEGIN_XACT metadata; confirms images via the log‑record header; returns `RecoveredRow`s (with operation, LSN, Page:Slot, txn id), `RawRowModification`s and `TransactionInfo`. |
+| `TransactionLogFile` | References a `.ldf`/`.trn` by path + length WITHOUT reading it (so files &gt; 2 GB are fine), or wraps an in‑memory buffer for tests. Also streams log‑block enumeration. |
+| `LogScanner` | Finds row images, MODIFY deltas and BEGIN_XACT metadata in ONE streamed pass; confirms images via the log‑record header; returns `RecoveredRow`s (operation, LSN, Page:Slot, txn id), `RawRowModification`s and `TransactionInfo`. |
 | `RowReconstructor` | Replays MODIFY deltas onto a row's real image (Page:Slot‑correlated) to recover typed old→new UPDATE values, gated by a per‑delta consistency check. |
 | `RecoveryScriptWriter` | Emits `INSERT` statements that restore deleted rows, and `UPDATE` statements that revert reconstructed changes. |
 | `LogAnalyzer` | Convenience façade: register tables, analyze a file, get an `AnalysisResult`. |

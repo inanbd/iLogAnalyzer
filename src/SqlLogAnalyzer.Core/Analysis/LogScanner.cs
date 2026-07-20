@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.IO;
 using SqlLogAnalyzer.Core.Logging;
 using SqlLogAnalyzer.Core.Records;
 using SqlLogAnalyzer.Core.Schema;
@@ -18,23 +19,36 @@ namespace SqlLogAnalyzer.Core.Analysis
         public bool IncludeDeletes { get; set; } = true;
 
         /// <summary>If set, only include changes whose transaction began at or after this time.</summary>
-        public System.DateTime? FromTime { get; set; }
+        public DateTime? FromTime { get; set; }
 
         /// <summary>If set, only include changes whose transaction began at or before this time.</summary>
-        public System.DateTime? ToTime { get; set; }
+        public DateTime? ToTime { get; set; }
+    }
+
+    /// <summary>The raw findings of a single pass over a transaction log.</summary>
+    public sealed class RawScanResult
+    {
+        public List<RecoveredRow> Rows { get; } = new List<RecoveredRow>();
+        public List<RawRowModification> Modifications { get; } = new List<RawRowModification>();
+        public Dictionary<TransactionId, TransactionInfo> Transactions { get; } = new Dictionary<TransactionId, TransactionInfo>();
     }
 
     /// <summary>
     /// Scans a raw transaction log for DML row images belonging to known tables.
     ///
+    /// Large files (up to hundreds of GB) are handled by scanning in bounded, overlapping
+    /// windows read straight from disk — the whole file is never loaded into memory (which
+    /// a byte[]/Span could not hold beyond ~2 GB anyway). Each window carries enough
+    /// leading and trailing context that a record straddling a window boundary is still
+    /// found exactly once. In-memory buffers (tests, small logs) scan directly.
+    ///
     /// Approach (validated end-to-end against SQL Server 2022):
-    ///   1. Walk the log body looking for a physical record whose fixed-length region
-    ///      size (the ushort at record offset 2) matches a candidate table's layout and
-    ///      whose status byte marks it a primary data record.
-    ///   2. Confirm the find by locating the enclosing log-record header just before it:
-    ///      a DML log record carries a fixed-length marker (0x003E) at header offset 2
-    ///      and its operation code at header offset 22 (0x02 INSERT / 0x03 DELETE).
-    ///      This both eliminates false positives and yields the operation + LSN.
+    ///   1. Walk the log body for a physical record whose fixed-length region size (the
+    ///      ushort at record offset 2) matches a candidate table's layout and whose status
+    ///      byte marks it a primary data record.
+    ///   2. Confirm the find by locating the enclosing log-record header just before it
+    ///      (fixed-length marker + operation code), which yields the operation, LSN,
+    ///      Page:Slot and transaction id.
     ///   3. Decode the row image with the validated <see cref="DataRecordParser"/>.
     /// </summary>
     public sealed class LogScanner
@@ -44,10 +58,6 @@ namespace SqlLogAnalyzer.Core.Analysis
         private const ushort HdrFixedLenMarker = 0x003E;
         private const int HdrCurrentLsnVlfOffset = 4;     // uint32
         private const int HdrCurrentLsnBlockOffset = 8;   // uint32
-        // NB: header offset 12 holds the PREVIOUS record's slot (a back-link), not this
-        // record's slot. The current slot is the record's ordinal among ALL records in
-        // the block, which a targeted scan does not enumerate, so the LSN is reported at
-        // block granularity (slot unresolved).
         private const int HdrTxIdLowOffset = 16;          // uint32  transaction id (low)  -- all record types
         private const int HdrTxIdHighOffset = 20;         // uint16  transaction id (high)
         private const int HdrPageNumberOffset = 24;       // uint32  data page number
@@ -71,40 +81,141 @@ namespace SqlLogAnalyzer.Core.Analysis
         private const int BeginNameLenOffset = 78;        // uint16  transaction name length in bytes
         private const int BeginNameOffset = 84;           // UTF-16 transaction name
 
+        // Windowed file scanning. A window's candidate-start range is [win, win+WindowStep);
+        // the mapped buffer also holds BackContext bytes before it (for the header back-scan)
+        // and ForwardContext bytes after it (for the record body), so a record starting near
+        // a window edge is fully readable and is emitted by exactly one window.
+        private const int WindowStep = 64 * 1024 * 1024;  // 64 MB of candidate starts per read
+        private const int BackContext = 512;              // >= MaxHeaderToImageDistance + header offset
+        private const int ForwardContext = 128 * 1024;    // >= max record/modify body (~16 KB)
+
         private readonly IReadOnlyList<TableSchema> _tables;
+        private readonly int[] _fixedEnds; // precomputed FixedRegionEnd per table (hot-path)
+        private int _windowStep = WindowStep;
+        private int _forwardContext = ForwardContext;
 
         public LogScanner(IEnumerable<TableSchema> tables)
         {
             _tables = new List<TableSchema>(tables ?? throw new ArgumentNullException(nameof(tables)));
+            _fixedEnds = new int[_tables.Count];
+            for (int i = 0; i < _tables.Count; i++) _fixedEnds[i] = FixedRegionEnd(_tables[i]);
         }
 
-        public IReadOnlyList<RecoveredRow> Scan(TransactionLogFile log, ScanOptions? options = null)
+        /// <summary>Test hook: shrink the scan window to force many window boundaries.</summary>
+        internal void SetWindowForTesting(int windowStep, int forwardContext)
+        {
+            _windowStep = windowStep;
+            _forwardContext = forwardContext;
+        }
+
+        // ---- Public entry points ------------------------------------------------------
+
+        /// <summary>Scans a log (file-backed or in-memory) for images, modifications and transactions in one pass.</summary>
+        public RawScanResult ScanAll(TransactionLogFile log, ScanOptions? options = null)
         {
             if (log == null) throw new ArgumentNullException(nameof(log));
-            return Scan(log.Bytes.Span, options);
+            options ??= new ScanOptions();
+            var acc = new RawScanResult();
+
+            if (log.TryGetMemory(out ReadOnlyMemory<byte> memory))
+            {
+                ScanSpan(memory.Span, 0, ClampStart(memory.Length), memory.Length, options, acc);
+            }
+            else
+            {
+                ScanFileInWindows(log.FilePath, log.Length, options, acc);
+            }
+
+            return acc;
         }
+
+        public IReadOnlyList<RecoveredRow> Scan(TransactionLogFile log, ScanOptions? options = null) =>
+            ScanAll(log, options).Rows;
 
         public IReadOnlyList<RecoveredRow> Scan(ReadOnlySpan<byte> data, ScanOptions? options = null)
         {
-            options ??= new ScanOptions();
             var results = new List<RecoveredRow>();
+            ScanImagesInto(data, 0, ClampStart(data.Length), data.Length, options ?? new ScanOptions(), results);
+            return results;
+        }
 
-            int start = data.Length > TransactionLogFile.HeaderPageSize ? TransactionLogFile.HeaderPageSize : 0;
+        public IReadOnlyList<RawRowModification> ScanModifications(ReadOnlySpan<byte> data)
+        {
+            var results = new List<RawRowModification>();
+            ScanModificationsInto(data, 0, ClampStart(data.Length), data.Length, results);
+            return results;
+        }
 
-            for (int p = start; p + 4 < data.Length; p++)
+        public IReadOnlyDictionary<TransactionId, TransactionInfo> ScanTransactions(ReadOnlySpan<byte> data)
+        {
+            var result = new Dictionary<TransactionId, TransactionInfo>();
+            ScanTransactionsInto(data, ClampStart(data.Length), data.Length, result);
+            return result;
+        }
+
+        // ---- Window driver ------------------------------------------------------------
+
+        private static int ClampStart(int spanLength) =>
+            spanLength > TransactionLogFile.HeaderPageSize ? TransactionLogFile.HeaderPageSize : 0;
+
+        private void ScanSpan(ReadOnlySpan<byte> span, long windowFileOffset, int from, int to, ScanOptions options, RawScanResult acc)
+        {
+            ScanImagesInto(span, windowFileOffset, from, to, options, acc.Rows);
+            ScanModificationsInto(span, windowFileOffset, from, to, acc.Modifications);
+            ScanTransactionsInto(span, from, to, acc.Transactions);
+        }
+
+        private void ScanFileInWindows(string path, long fileLength, ScanOptions options, RawScanResult acc)
+        {
+            int windowStep = _windowStep;
+            var buffer = new byte[BackContext + windowStep + _forwardContext];
+            using var fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read,
+                bufferSize: 1 << 20, FileOptions.SequentialScan);
+
+            for (long win = TransactionLogFile.HeaderPageSize; win < fileLength; win += windowStep)
             {
+                long readStart = Math.Max(0, win - BackContext);
+                long readEnd = Math.Min(fileLength, win + (long)windowStep + _forwardContext);
+                int length = (int)(readEnd - readStart);
+
+                fs.Seek(readStart, SeekOrigin.Begin);
+                ReadFull(fs, buffer, length);
+
+                var span = new ReadOnlySpan<byte>(buffer, 0, length);
+                int from = (int)(win - readStart);
+                int to = (int)(Math.Min(win + (long)windowStep, fileLength) - readStart);
+                ScanSpan(span, readStart, from, to, options, acc);
+            }
+        }
+
+        private static void ReadFull(Stream stream, byte[] buffer, int count)
+        {
+            int offset = 0;
+            while (offset < count)
+            {
+                int n = stream.Read(buffer, offset, count - offset);
+                if (n <= 0) throw new EndOfStreamException("Unexpected end of transaction log while reading a scan window.");
+                offset += n;
+            }
+        }
+
+        // ---- Detectors (operate on one window; candidate starts limited to [from, to)) --
+
+        private void ScanImagesInto(ReadOnlySpan<byte> data, long windowFileOffset, int from, int to, ScanOptions options, List<RecoveredRow> results)
+        {
+            for (int p = from; p < to; p++)
+            {
+                if (p + 4 >= data.Length) break;
+
                 byte status = data[p];
                 // Primary data record (record-type bits 1-3 == 0) with a NULL bitmap (bit 4).
-                if ((status & 0x0E) != 0 || (status & 0x10) == 0)
-                {
-                    continue;
-                }
+                if ((status & 0x0E) != 0 || (status & 0x10) == 0) continue;
 
                 int fixedEnd = data[p + 2] | (data[p + 3] << 8);
 
-                foreach (TableSchema table in _tables)
+                for (int i = 0; i < _tables.Count; i++)
                 {
-                    if (fixedEnd != FixedRegionEnd(table)) continue;
+                    if (fixedEnd != _fixedEnds[i]) continue;
                     if (p + fixedEnd + 2 > data.Length) continue;
 
                     if (!TryLocateHeader(data, p, out LogOperation op, out LogSequenceNumber lsn, out PageSlot location, out TransactionId txId))
@@ -115,20 +226,72 @@ namespace SqlLogAnalyzer.Core.Analysis
                     if (op == LogOperation.InsertRows && !options.IncludeInserts) continue;
                     if (op == LogOperation.DeleteRows && !options.IncludeDeletes) continue;
 
+                    TableSchema table = _tables[i];
                     DataRecord? record = TryDecode(data, p, table);
                     if (record == null) continue;
 
-                    bool spansBoundary = CrossesSectorBoundary(p, record.ByteLength);
+                    long absoluteOffset = windowFileOffset + p;
+                    bool spansBoundary = CrossesSectorBoundary(absoluteOffset, record.ByteLength);
                     byte[] imageBytes = record.ByteLength > 0 && p + record.ByteLength <= data.Length
                         ? data.Slice(p, record.ByteLength).ToArray()
-                        : System.Array.Empty<byte>();
-                    results.Add(new RecoveredRow(op, table, record, lsn, p, location, spansBoundary, imageBytes, txId));
+                        : Array.Empty<byte>();
+                    results.Add(new RecoveredRow(op, table, record, lsn, absoluteOffset, location, spansBoundary, imageBytes, txId));
                     break; // a byte offset belongs to at most one table
                 }
             }
-
-            return results;
         }
+
+        private static void ScanModificationsInto(ReadOnlySpan<byte> data, long windowFileOffset, int from, int to, List<RawRowModification> results)
+        {
+            for (int s = from; s < to; s++)
+            {
+                if (s + ModOldBytesOffset >= data.Length) break;
+                if (data[s + HdrFixedLenMarkerOffset] != (HdrFixedLenMarker & 0xFF)) continue;
+                if (data[s + HdrFixedLenMarkerOffset + 1] != (HdrFixedLenMarker >> 8)) continue;
+                if (data[s + HdrOperationOffset] != (byte)LogOperation.ModifyRow) continue;
+                if (data[s + HdrContextOffset] != ContextHeap) continue;
+
+                int offsetInRow = data[s + ModOffsetInRowOffset] | (data[s + ModOffsetInRowOffset + 1] << 8);
+                int length = data[s + ModLengthOffset] | (data[s + ModLengthOffset + 1] << 8);
+
+                // Guard: a real row-column change is a small range at a plausible row offset.
+                if (length <= 0 || length > 8060 || offsetInRow < 4 || offsetInRow > 8060) continue;
+
+                int oldStart = s + ModOldBytesOffset;
+                int newStart = oldStart + RoundUpTo4(length);
+                if (newStart + length > data.Length) continue;
+
+                byte[] oldBytes = data.Slice(oldStart, length).ToArray();
+                byte[] newBytes = data.Slice(newStart, length).ToArray();
+                var lsn = LogSequenceNumber.AtBlock(
+                    ReadUInt32(data, s + HdrCurrentLsnVlfOffset),
+                    ReadUInt32(data, s + HdrCurrentLsnBlockOffset));
+
+                results.Add(new RawRowModification(
+                    ReadPageSlot(data, s), lsn, offsetInRow, oldBytes, newBytes, windowFileOffset + s, ReadTransactionId(data, s)));
+            }
+        }
+
+        private static void ScanTransactionsInto(ReadOnlySpan<byte> data, int from, int to, IDictionary<TransactionId, TransactionInfo> result)
+        {
+            for (int s = from; s < to; s++)
+            {
+                if (s + BeginNameOffset + 2 >= data.Length) break;
+                if (data[s + HdrFixedLenMarkerOffset] != (BeginXactMarker & 0xFF)) continue;
+                if (data[s + HdrFixedLenMarkerOffset + 1] != (BeginXactMarker >> 8)) continue;
+                if (data[s + HdrOperationOffset] != (byte)LogOperation.BeginTransaction) continue;
+
+                TransactionId id = ReadTransactionId(data, s);
+                if (id.IsZero || result.ContainsKey(id)) continue;
+
+                int spid = data[s + BeginSpidOffset] | (data[s + BeginSpidOffset + 1] << 8);
+                DateTime? beginTime = TryReadBeginTime(data, s + BeginTimeOffset);
+                string name = ReadName(data, s);
+                result[id] = new TransactionInfo(id, beginTime, spid, name);
+            }
+        }
+
+        // ---- Shared helpers -----------------------------------------------------------
 
         /// <summary>The value SQL Server stores at record offset 2: the end of the fixed-length region.</summary>
         private static int FixedRegionEnd(TableSchema table)
@@ -200,44 +363,11 @@ namespace SqlLogAnalyzer.Core.Analysis
             (ushort)(data[headerStart + HdrTxIdHighOffset] | (data[headerStart + HdrTxIdHighOffset + 1] << 8)),
             ReadUInt32(data, headerStart + HdrTxIdLowOffset));
 
-        /// <summary>
-        /// Finds LOP_BEGIN_XACT records and extracts each transaction's metadata: id, begin
-        /// time, SPID and name. Correlate the results with a row's or delta's TransactionId.
-        /// </summary>
-        public IReadOnlyDictionary<TransactionId, TransactionInfo> ScanTransactions(ReadOnlySpan<byte> data)
-        {
-            var result = new Dictionary<TransactionId, TransactionInfo>();
-            int start = data.Length > TransactionLogFile.HeaderPageSize ? TransactionLogFile.HeaderPageSize : 0;
-
-            for (int s = start; s + BeginNameOffset + 2 < data.Length; s++)
-            {
-                if (data[s + HdrFixedLenMarkerOffset] != (BeginXactMarker & 0xFF)) continue;
-                if (data[s + HdrFixedLenMarkerOffset + 1] != (BeginXactMarker >> 8)) continue;
-                if (data[s + HdrOperationOffset] != (byte)LogOperation.BeginTransaction) continue;
-
-                TransactionId id = ReadTransactionId(data, s);
-                if (id.IsZero) continue;
-
-                int spid = data[s + BeginSpidOffset] | (data[s + BeginSpidOffset + 1] << 8);
-                DateTime? beginTime = TryReadBeginTime(data, s + BeginTimeOffset);
-                string name = ReadName(data, s);
-
-                // First begin record for a transaction id wins.
-                if (!result.ContainsKey(id))
-                {
-                    result[id] = new TransactionInfo(id, beginTime, spid, name);
-                }
-            }
-
-            return result;
-        }
-
         private static DateTime? TryReadBeginTime(ReadOnlySpan<byte> data, int offset)
         {
             try
             {
                 DateTime dt = TypeSystem.SqlTypeReader.ReadSqlDateTime(data.Slice(offset, 8));
-                // Sanity-bound to reject noise that happens to match the header signature.
                 return dt.Year >= 1990 && dt.Year <= 2200 ? dt : (DateTime?)null;
             }
             catch (Exception) { return null; }
@@ -251,72 +381,24 @@ namespace SqlLogAnalyzer.Core.Analysis
             return System.Text.Encoding.Unicode.GetString(data.Slice(nameStart, lenBytes).ToArray());
         }
 
-        /// <summary>
-        /// Finds LOP_MODIFY_ROW deltas in the log. These have no full row image, so they
-        /// are located directly by their header signature (fixed-length marker, op 0x04,
-        /// context LCX_HEAP) and their body is parsed for the changed byte range.
-        /// Correlating a delta to a table happens later, via <see cref="RawRowModification.Location"/>.
-        /// </summary>
-        public IReadOnlyList<RawRowModification> ScanModifications(ReadOnlySpan<byte> data)
-        {
-            var results = new List<RawRowModification>();
-            int start = data.Length > TransactionLogFile.HeaderPageSize ? TransactionLogFile.HeaderPageSize : 0;
-
-            for (int s = start; s + ModOldBytesOffset < data.Length; s++)
-            {
-                if (data[s + HdrFixedLenMarkerOffset] != (HdrFixedLenMarker & 0xFF)) continue;
-                if (data[s + HdrFixedLenMarkerOffset + 1] != (HdrFixedLenMarker >> 8)) continue;
-                if (data[s + HdrOperationOffset] != (byte)LogOperation.ModifyRow) continue;
-                if (data[s + HdrContextOffset] != ContextHeap) continue;
-
-                int offsetInRow = data[s + ModOffsetInRowOffset] | (data[s + ModOffsetInRowOffset + 1] << 8);
-                int length = data[s + ModLengthOffset] | (data[s + ModLengthOffset + 1] << 8);
-
-                // Guard: a real row-column change is a small range at a plausible row offset.
-                if (length <= 0 || length > 8060 || offsetInRow < 4 || offsetInRow > 8060) continue;
-
-                int oldStart = s + ModOldBytesOffset;
-                int newStart = oldStart + RoundUpTo4(length);
-                if (newStart + length > data.Length) continue;
-
-                byte[] oldBytes = data.Slice(oldStart, length).ToArray();
-                byte[] newBytes = data.Slice(newStart, length).ToArray();
-                var lsn = LogSequenceNumber.AtBlock(
-                    ReadUInt32(data, s + HdrCurrentLsnVlfOffset),
-                    ReadUInt32(data, s + HdrCurrentLsnBlockOffset));
-
-                results.Add(new RawRowModification(ReadPageSlot(data, s), lsn, offsetInRow, oldBytes, newBytes, s, ReadTransactionId(data, s)));
-            }
-
-            return results;
-        }
-
         private static int RoundUpTo4(int n) => (n + 3) & ~3;
 
         private static DataRecord? TryDecode(ReadOnlySpan<byte> data, int imageOffset, TableSchema table)
         {
-            // Bound the image: from its start to the next record header or a reasonable cap.
             int max = Math.Min(data.Length - imageOffset, 8060); // max in-row record size
             try
             {
                 return DataRecordParser.Parse(data.Slice(imageOffset, max), table);
             }
-            catch (RecordParseException)
-            {
-                return null;
-            }
-            catch (IndexOutOfRangeException)
-            {
-                return null;
-            }
+            catch (RecordParseException) { return null; }
+            catch (IndexOutOfRangeException) { return null; }
         }
 
         /// <summary>
-        /// True if the image at <paramref name="imageOffset"/> spanning <paramref name="length"/>
-        /// bytes crosses a 512-byte sector boundary, where SQL Server has stamped a
-        /// torn-write parity byte over one byte of content.
+        /// True if the image at the given absolute file offset crosses a 512-byte sector
+        /// boundary, where SQL Server has stamped a torn-write parity byte over one content byte.
         /// </summary>
-        private static bool CrossesSectorBoundary(int imageOffset, int length)
+        private static bool CrossesSectorBoundary(long imageOffset, int length)
         {
             int sector = TransactionLogFile.SectorSize;
             long firstBoundaryAfter = ((imageOffset / sector) + 1L) * sector;

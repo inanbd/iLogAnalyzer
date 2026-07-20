@@ -23,6 +23,9 @@ independently‑verifiable implementation.
 - **Opens raw `.ldf` transaction log files and `.trn` log backups** and walks their
   physical structure (file header page, log blocks, log records) with no dependency on
   a running SQL Server.
+- **Handles very large logs** — the file is streamed and scanned in bounded, overlapping
+  windows, never loaded whole, so multi-hundred-GB `.ldf` files work in a fixed memory
+  footprint (a 3 GB file scans in ~90 MB of RAM; a 100 GB file uses the same).
 - **Reconstructs INSERT, DELETE and UPDATE changes**, decoding every column into typed,
   human‑readable values. For UPDATEs it recovers the **old → new** value of each changed
   column by replaying the log delta onto the row's full image.
