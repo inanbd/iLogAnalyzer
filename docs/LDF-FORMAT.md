@@ -56,15 +56,54 @@ Layout of a `LOP_INSERT_ROWS` / `LOP_DELETE_ROWS` record, from the record start.
 | 0x04 | 4 | current LSN — VLF sequence *(verified)* |
 | 0x08 | 4 | current LSN — block number *(verified)* |
 | 0x0C | 2 | **previous** record's slot — a back-link, **not** this record's slot *(verified across two datasets)* |
-| 0x16 | 1 | **operation code**: `0x02`=INSERT_ROWS, `0x03`=DELETE_ROWS, `0x04`=MODIFY_ROW *(verified)* |
+| 0x10 | 4 | **transaction id (low)** — same offset for every record type *(verified)* |
+| 0x14 | 2 | transaction id (high) |
+| 0x16 | 1 | **operation code**: `0x02`=INSERT_ROWS, `0x03`=DELETE_ROWS, `0x04`=MODIFY_ROW, `0x80`=BEGIN_XACT *(verified)* |
 | 0x17 | 1 | context (`0x01` = `LCX_HEAP`) *(verified)* |
-| 0x18 | 4 | transaction id (low) |
+| 0x18 | 4 | **data page number** — the row's page in the .mdf *(verified)* |
+| 0x1C | 2 | **data file id** *(verified)* |
+| 0x1E | 2 | **slot** on the data page *(verified)* |
 | … | | flag bits, previous‑LSN back‑link, reserve, RowLog Contents descriptors |
+
+The `(file, page, slot)` triple (offsets 0x18/0x1C/0x1E) is the row's physical address.
+For a heap it is stable across the row's life, so it correlates a row's INSERT, MODIFY
+and DELETE records — the key to UPDATE reconstruction.
 
 After the fixed header and the RowLog Contents descriptors comes the **row image**
 (`[RowLog Contents 0]`). The header length before the image was 72 bytes for INSERT and
 68 bytes for DELETE in the heap case observed (the difference is the width of the
 content‑length fields).
+
+### 2.2 LOP_MODIFY_ROW body (in-place UPDATE)
+
+An in-place fixed-column update logs only the bytes that changed, at these offsets from
+the record start *(verified for single-region heap modifications)*:
+
+| Offset | Size | Meaning |
+| ---: | ---: | --- |
+| 0x38 | 2 | offset of the change **within the row** |
+| 0x3A | 2 | length of the changed region (L) |
+| 0x4C | L | old bytes (`[RowLog Contents 0]`) |
+| 0x4C + roundup(L,4) | L | new bytes (`[RowLog Contents 1]`) |
+
+Because only the differing bytes are logged, a delta is decoded to a value by overlaying
+it onto the row's full image (found via the Page:Slot triple) and re-decoding — never by
+guessing the untouched bytes.
+
+### 2.3 LOP_BEGIN_XACT (transaction metadata)
+
+| Offset | Size | Meaning |
+| ---: | ---: | --- |
+| 0x02 | 2 | fixed-length marker `0x004C` (distinguishes BEGIN_XACT from DML's `0x003E`) |
+| 0x10 | 4 | transaction id (low) |
+| 0x16 | 1 | operation `0x80` |
+| 0x18 | 2 | **SPID** (session id) *(verified)* |
+| 0x28 | 8 | **begin time** as a `datetime` (ticks then days) *(verified)* |
+| 0x4E | 2 | transaction name length in bytes |
+| 0x54 | — | transaction name (UTF-16) |
+
+Joining a DML record's transaction id (0x10) to the begin record gives each change a
+**timestamp and session**, which also powers date-range filtering.
 
 ### 2.1 The LSN slot is not stored in the record
 
@@ -139,16 +178,23 @@ The two encodings that most references get wrong (and that the row images proved
 
 ---
 
-## 5. What is not yet parsed
+## 5. What is parsed now, and what is not
 
-- Full generic log‑record header for every `LOP_*` type (only DML row records are framed).
-- `LOP_MODIFY_ROW` / `LOP_MODIFY_COLUMNS` before/after value deltas (UPDATE).
-- `LOP_BEGIN_XACT` (transaction name, SPID, **timestamp**, user SID) → needed for the
-  time/login columns and date‑range filtering.
+Parsed and verified: INSERT / DELETE row images; **LOP_MODIFY_ROW UPDATE deltas**
+(reconstructed to typed old/new values via Page:Slot correlation); **LOP_BEGIN_XACT**
+transaction begin time, SPID and name (→ per-change timestamps + date-range filtering).
+
+Not yet parsed:
+
+- `LOP_MODIFY_COLUMNS` — variable-length / multi-column UPDATE deltas (fixed-column
+  in-place updates via `LOP_MODIFY_ROW` are done).
+- User **SID → login name** mapping (the SID needs the server to resolve; the SPID is
+  surfaced today).
+- DDL operations (`CREATE` / `ALTER` / `DROP`).
 - Multi‑VLF traversal and per‑VLF sequencing for large, wrapped logs.
 - Sector‑stamp byte reconstruction.
 - Off‑row LOB / row‑overflow (`text`, `ntext`, `image`, `(max)` spilled off‑row).
 - `AllocUnitId` → object/table resolution from the log alone (today the caller supplies
-  the schema).
+  the schema; MODIFY deltas are attributed to a table via Page:Slot correlation).
 
 See [`ROADMAP.md`](ROADMAP.md).

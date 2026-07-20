@@ -8,6 +8,8 @@ internal sealed class CommandLine
     public string? RecoverPath { get; init; }
     public bool DeletesOnly { get; init; }
     public int MaxColumns { get; init; } = 6;
+    public DateTime? FromTime { get; init; }
+    public DateTime? ToTime { get; init; }
 
     public static CommandLine? Parse(string[] args)
     {
@@ -18,6 +20,8 @@ internal sealed class CommandLine
         string? recover = null;
         bool deletesOnly = false;
         int maxColumns = 6;
+        DateTime? fromTime = null;
+        DateTime? toTime = null;
 
         for (int i = 0; i < args.Length; i++)
         {
@@ -34,6 +38,12 @@ internal sealed class CommandLine
                     break;
                 case "--deletes-only":
                     deletesOnly = true;
+                    break;
+                case "--from":
+                    fromTime = DateTime.Parse(Next(args, ref i), System.Globalization.CultureInfo.InvariantCulture);
+                    break;
+                case "--to":
+                    toTime = DateTime.Parse(Next(args, ref i), System.Globalization.CultureInfo.InvariantCulture);
                     break;
                 case "--max-columns":
                     maxColumns = int.Parse(Next(args, ref i));
@@ -58,6 +68,8 @@ internal sealed class CommandLine
             RecoverPath = recover,
             DeletesOnly = deletesOnly,
             MaxColumns = maxColumns,
+            FromTime = fromTime,
+            ToTime = toTime,
         };
     }
 
@@ -80,6 +92,8 @@ OPTIONS:
   -s, --schema <file>     JSON describing the table(s) to decode (required)
   -r, --recover <file>    Write an INSERT script that restores deleted rows
       --deletes-only      Only report DELETE operations
+      --from <datetime>   Only changes whose transaction began at/after this time
+      --to   <datetime>   Only changes whose transaction began at/before this time
       --max-columns <n>   Columns to show per row in the preview (default 6)
   -h, --help              Show this help
 

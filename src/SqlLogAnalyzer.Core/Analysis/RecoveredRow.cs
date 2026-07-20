@@ -18,7 +18,8 @@ namespace SqlLogAnalyzer.Core.Analysis
             long fileOffset,
             PageSlot location = default,
             bool spansSectorBoundary = false,
-            byte[]? imageBytes = null)
+            byte[]? imageBytes = null,
+            TransactionId transactionId = default)
         {
             Operation = operation;
             Table = table;
@@ -28,6 +29,7 @@ namespace SqlLogAnalyzer.Core.Analysis
             Location = location;
             SpansSectorBoundary = spansSectorBoundary;
             ImageBytes = imageBytes ?? System.Array.Empty<byte>();
+            TransactionId = transactionId;
         }
 
         public LogOperation Operation { get; }
@@ -40,6 +42,9 @@ namespace SqlLogAnalyzer.Core.Analysis
 
         /// <summary>The raw physical record bytes of the row image (used to overlay UPDATE deltas).</summary>
         public byte[] ImageBytes { get; }
+
+        /// <summary>The transaction that made this change (correlate with <see cref="AnalysisResult.Transactions"/>).</summary>
+        public TransactionId TransactionId { get; }
 
         /// <summary>Byte offset of the row image within the log file (useful for diagnostics).</summary>
         public long FileOffset { get; }

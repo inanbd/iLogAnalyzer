@@ -24,10 +24,12 @@ TypeSystem      SqlValue, SqlTypeReader    raw bytes  ->  typed values
    │
 Records         DataRecordParser, DataRecord   row image  ->  columns
    │            (the physical FixedVar record format)
-Logging         TransactionLogFile, LogBlock, LogSequenceNumber, LogOperation
-   │            (the .ldf container + log-record framing)
-Analysis        LogScanner, LogAnalyzer, RecoveredRow, RecoveryScriptWriter
-                (find + classify + decode + recover)
+Logging         TransactionLogFile, LogBlock, LogSequenceNumber, LogOperation,
+   │            PageSlot, TransactionId, TransactionInfo
+   │            (the .ldf container + log-record framing + transaction metadata)
+Analysis        LogScanner, LogAnalyzer, RecoveredRow, RawRowModification,
+                RowReconstructor, UpdateEvent, RecoveryScriptWriter
+                (find + classify + decode + reconstruct updates + recover)
 ```
 
 Each layer depends only on the ones below it.
@@ -41,8 +43,9 @@ Each layer depends only on the ones below it.
 | `SqlTypeReader` | Decodes one column's bytes to a `SqlValue` (typed value + display + `ToSqlLiteral`). |
 | `DataRecordParser` | Decodes a full physical record (status bits → fixed region → NULL bitmap → variable region), incl. bit‑packing and the column‑count clamp. |
 | `TransactionLogFile` | Loads a `.ldf`/`.trn`, exposes bytes and enumerates log blocks. |
-| `LogScanner` | Finds row images for known tables, confirms them via the log‑record header, and returns `RecoveredRow`s with operation + LSN. |
-| `RecoveryScriptWriter` | Emits `INSERT` statements that restore deleted rows. |
+| `LogScanner` | Finds row images, MODIFY deltas and BEGIN_XACT metadata; confirms images via the log‑record header; returns `RecoveredRow`s (with operation, LSN, Page:Slot, txn id), `RawRowModification`s and `TransactionInfo`. |
+| `RowReconstructor` | Replays MODIFY deltas onto a row's real image (Page:Slot‑correlated) to recover typed old→new UPDATE values, gated by a per‑delta consistency check. |
+| `RecoveryScriptWriter` | Emits `INSERT` statements that restore deleted rows, and `UPDATE` statements that revert reconstructed changes. |
 | `LogAnalyzer` | Convenience façade: register tables, analyze a file, get an `AnalysisResult`. |
 
 ## Why a "scanner" rather than a strict sequential parser?

@@ -17,7 +17,8 @@ namespace SqlLogAnalyzer.Core.Analysis
             int offsetInRow,
             byte[] oldBytes,
             byte[] newBytes,
-            long fileOffset)
+            long fileOffset,
+            TransactionId transactionId = default)
         {
             Location = location;
             Lsn = lsn;
@@ -25,10 +26,14 @@ namespace SqlLogAnalyzer.Core.Analysis
             OldBytes = oldBytes;
             NewBytes = newBytes;
             FileOffset = fileOffset;
+            TransactionId = transactionId;
         }
 
         public PageSlot Location { get; }
         public LogSequenceNumber Lsn { get; }
+
+        /// <summary>The transaction that made this change.</summary>
+        public TransactionId TransactionId { get; }
 
         /// <summary>Byte offset within the physical row record where the change begins.</summary>
         public int OffsetInRow { get; }

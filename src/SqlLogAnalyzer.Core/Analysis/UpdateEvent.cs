@@ -18,7 +18,8 @@ namespace SqlLogAnalyzer.Core.Analysis
             SqlValue newValue,
             LogSequenceNumber lsn,
             ColumnSchema keyColumn,
-            SqlValue keyValue)
+            SqlValue keyValue,
+            TransactionId transactionId = default)
         {
             Table = table;
             Location = location;
@@ -28,6 +29,7 @@ namespace SqlLogAnalyzer.Core.Analysis
             Lsn = lsn;
             KeyColumn = keyColumn;
             KeyValue = keyValue;
+            TransactionId = transactionId;
         }
 
         public TableSchema Table { get; }
@@ -42,6 +44,9 @@ namespace SqlLogAnalyzer.Core.Analysis
 
         /// <summary>The row's key value (assumed stable across the update).</summary>
         public SqlValue KeyValue { get; }
+
+        /// <summary>The transaction that made this change.</summary>
+        public TransactionId TransactionId { get; }
 
         public override string ToString() =>
             $"{Table.QualifiedName}.{Column.Name}: {OldValue.Display} -> {NewValue.Display}";

@@ -57,9 +57,11 @@
                     </Style>
                 </DataGrid.RowStyle>
                 <DataGrid.Columns>
+                    <DataGridTextColumn Header="Time" Binding="{Binding When}" Width="150" FontFamily="Consolas" />
+                    <DataGridTextColumn Header="Session" Binding="{Binding Spid}" Width="60" />
                     <DataGridTextColumn Header="Operation" Binding="{Binding Operation}" Width="150" />
                     <DataGridTextColumn Header="Table" Binding="{Binding Table}" Width="160" />
-                    <DataGridTextColumn Header="LSN" Binding="{Binding Lsn}" Width="200" FontFamily="Consolas" />
+                    <DataGridTextColumn Header="LSN" Binding="{Binding Lsn}" Width="150" FontFamily="Consolas" />
                     <DataGridTextColumn Header="Cols" Binding="{Binding ColumnCount}" Width="50" />
                     <DataGridTemplateColumn Header="!" Width="30" ToolTipService.ToolTip="Row crosses a sector boundary; verify one byte">
                         <DataGridTemplateColumn.CellTemplate>
@@ -92,9 +94,10 @@
                               AutoGenerateColumns="False" IsReadOnly="True"
                               GridLinesVisibility="All" HeadersVisibility="Column">
                         <DataGrid.Columns>
-                            <DataGridTextColumn Header="Table" Binding="{Binding Table}" Width="150" />
-                            <DataGridTextColumn Header="Row" Binding="{Binding Row}" Width="140" />
-                            <DataGridTextColumn Header="Column" Binding="{Binding Column}" Width="140" />
+                            <DataGridTextColumn Header="Time" Binding="{Binding When}" Width="150" FontFamily="Consolas" />
+                            <DataGridTextColumn Header="Table" Binding="{Binding Table}" Width="130" />
+                            <DataGridTextColumn Header="Row" Binding="{Binding Row}" Width="120" />
+                            <DataGridTextColumn Header="Column" Binding="{Binding Column}" Width="120" />
                             <DataGridTextColumn Header="Old value" Binding="{Binding OldValue}" Width="*" FontFamily="Consolas" />
                             <DataGridTextColumn Header="New value" Binding="{Binding NewValue}" Width="*" FontFamily="Consolas" />
                         </DataGrid.Columns>

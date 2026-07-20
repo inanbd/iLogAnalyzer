@@ -16,6 +16,12 @@ namespace SqlLogAnalyzer.Core.Analysis
 
         /// <summary>Include DELETE operations in the results (default true).</summary>
         public bool IncludeDeletes { get; set; } = true;
+
+        /// <summary>If set, only include changes whose transaction began at or after this time.</summary>
+        public System.DateTime? FromTime { get; set; }
+
+        /// <summary>If set, only include changes whose transaction began at or before this time.</summary>
+        public System.DateTime? ToTime { get; set; }
     }
 
     /// <summary>
@@ -42,6 +48,8 @@ namespace SqlLogAnalyzer.Core.Analysis
         // record's slot. The current slot is the record's ordinal among ALL records in
         // the block, which a targeted scan does not enumerate, so the LSN is reported at
         // block granularity (slot unresolved).
+        private const int HdrTxIdLowOffset = 16;          // uint32  transaction id (low)  -- all record types
+        private const int HdrTxIdHighOffset = 20;         // uint16  transaction id (high)
         private const int HdrPageNumberOffset = 24;       // uint32  data page number
         private const int HdrFileIdOffset = 28;           // uint16  data file id
         private const int HdrSlotOffset = 30;             // uint16  slot on the data page
@@ -55,6 +63,13 @@ namespace SqlLogAnalyzer.Core.Analysis
         private const int ModLengthOffset = 58;           // uint16  length of the changed region
         private const int ModOldBytesOffset = 76;         // old bytes start here; new bytes at +RoundUpTo4(len)
         private const byte ContextHeap = 0x01;
+
+        // LOP_BEGIN_XACT layout (offsets from the record start), verified empirically.
+        private const ushort BeginXactMarker = 0x004C;    // fixed-length marker at offset 2
+        private const int BeginSpidOffset = 24;           // uint16  session id (SPID)
+        private const int BeginTimeOffset = 40;           // 8 bytes datetime (ticks then days)
+        private const int BeginNameLenOffset = 78;        // uint16  transaction name length in bytes
+        private const int BeginNameOffset = 84;           // UTF-16 transaction name
 
         private readonly IReadOnlyList<TableSchema> _tables;
 
@@ -92,7 +107,7 @@ namespace SqlLogAnalyzer.Core.Analysis
                     if (fixedEnd != FixedRegionEnd(table)) continue;
                     if (p + fixedEnd + 2 > data.Length) continue;
 
-                    if (!TryLocateHeader(data, p, out LogOperation op, out LogSequenceNumber lsn, out PageSlot location))
+                    if (!TryLocateHeader(data, p, out LogOperation op, out LogSequenceNumber lsn, out PageSlot location, out TransactionId txId))
                     {
                         continue;
                     }
@@ -107,7 +122,7 @@ namespace SqlLogAnalyzer.Core.Analysis
                     byte[] imageBytes = record.ByteLength > 0 && p + record.ByteLength <= data.Length
                         ? data.Slice(p, record.ByteLength).ToArray()
                         : System.Array.Empty<byte>();
-                    results.Add(new RecoveredRow(op, table, record, lsn, p, location, spansBoundary, imageBytes));
+                    results.Add(new RecoveredRow(op, table, record, lsn, p, location, spansBoundary, imageBytes, txId));
                     break; // a byte offset belongs to at most one table
                 }
             }
@@ -141,11 +156,12 @@ namespace SqlLogAnalyzer.Core.Analysis
             return end;
         }
 
-        private static bool TryLocateHeader(ReadOnlySpan<byte> data, int imageOffset, out LogOperation op, out LogSequenceNumber lsn, out PageSlot location)
+        private static bool TryLocateHeader(ReadOnlySpan<byte> data, int imageOffset, out LogOperation op, out LogSequenceNumber lsn, out PageSlot location, out TransactionId transactionId)
         {
             op = LogOperation.Unknown;
             lsn = default;
             location = default;
+            transactionId = default;
 
             int lowest = Math.Max(0, imageOffset - MaxHeaderToImageDistance);
             for (int s = imageOffset - 24; s >= lowest; s--)
@@ -168,6 +184,7 @@ namespace SqlLogAnalyzer.Core.Analysis
                     ReadUInt32(data, s + HdrCurrentLsnVlfOffset),
                     ReadUInt32(data, s + HdrCurrentLsnBlockOffset));
                 location = ReadPageSlot(data, s);
+                transactionId = ReadTransactionId(data, s);
                 return true;
             }
 
@@ -178,6 +195,61 @@ namespace SqlLogAnalyzer.Core.Analysis
             (ushort)(data[headerStart + HdrFileIdOffset] | (data[headerStart + HdrFileIdOffset + 1] << 8)),
             ReadUInt32(data, headerStart + HdrPageNumberOffset),
             (ushort)(data[headerStart + HdrSlotOffset] | (data[headerStart + HdrSlotOffset + 1] << 8)));
+
+        private static TransactionId ReadTransactionId(ReadOnlySpan<byte> data, int headerStart) => new TransactionId(
+            (ushort)(data[headerStart + HdrTxIdHighOffset] | (data[headerStart + HdrTxIdHighOffset + 1] << 8)),
+            ReadUInt32(data, headerStart + HdrTxIdLowOffset));
+
+        /// <summary>
+        /// Finds LOP_BEGIN_XACT records and extracts each transaction's metadata: id, begin
+        /// time, SPID and name. Correlate the results with a row's or delta's TransactionId.
+        /// </summary>
+        public IReadOnlyDictionary<TransactionId, TransactionInfo> ScanTransactions(ReadOnlySpan<byte> data)
+        {
+            var result = new Dictionary<TransactionId, TransactionInfo>();
+            int start = data.Length > TransactionLogFile.HeaderPageSize ? TransactionLogFile.HeaderPageSize : 0;
+
+            for (int s = start; s + BeginNameOffset + 2 < data.Length; s++)
+            {
+                if (data[s + HdrFixedLenMarkerOffset] != (BeginXactMarker & 0xFF)) continue;
+                if (data[s + HdrFixedLenMarkerOffset + 1] != (BeginXactMarker >> 8)) continue;
+                if (data[s + HdrOperationOffset] != (byte)LogOperation.BeginTransaction) continue;
+
+                TransactionId id = ReadTransactionId(data, s);
+                if (id.IsZero) continue;
+
+                int spid = data[s + BeginSpidOffset] | (data[s + BeginSpidOffset + 1] << 8);
+                DateTime? beginTime = TryReadBeginTime(data, s + BeginTimeOffset);
+                string name = ReadName(data, s);
+
+                // First begin record for a transaction id wins.
+                if (!result.ContainsKey(id))
+                {
+                    result[id] = new TransactionInfo(id, beginTime, spid, name);
+                }
+            }
+
+            return result;
+        }
+
+        private static DateTime? TryReadBeginTime(ReadOnlySpan<byte> data, int offset)
+        {
+            try
+            {
+                DateTime dt = TypeSystem.SqlTypeReader.ReadSqlDateTime(data.Slice(offset, 8));
+                // Sanity-bound to reject noise that happens to match the header signature.
+                return dt.Year >= 1990 && dt.Year <= 2200 ? dt : (DateTime?)null;
+            }
+            catch (Exception) { return null; }
+        }
+
+        private static string ReadName(ReadOnlySpan<byte> data, int headerStart)
+        {
+            int lenBytes = data[headerStart + BeginNameLenOffset] | (data[headerStart + BeginNameLenOffset + 1] << 8);
+            int nameStart = headerStart + BeginNameOffset;
+            if (lenBytes <= 0 || lenBytes > 256 || nameStart + lenBytes > data.Length) return string.Empty;
+            return System.Text.Encoding.Unicode.GetString(data.Slice(nameStart, lenBytes).ToArray());
+        }
 
         /// <summary>
         /// Finds LOP_MODIFY_ROW deltas in the log. These have no full row image, so they
@@ -213,7 +285,7 @@ namespace SqlLogAnalyzer.Core.Analysis
                     ReadUInt32(data, s + HdrCurrentLsnVlfOffset),
                     ReadUInt32(data, s + HdrCurrentLsnBlockOffset));
 
-                results.Add(new RawRowModification(ReadPageSlot(data, s), lsn, offsetInRow, oldBytes, newBytes, s));
+                results.Add(new RawRowModification(ReadPageSlot(data, s), lsn, offsetInRow, oldBytes, newBytes, s, ReadTransactionId(data, s)));
             }
 
             return results;

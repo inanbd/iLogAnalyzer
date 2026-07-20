@@ -115,7 +115,7 @@ public sealed class MainViewModel : ObservableObject
             var tables = new SortedSet<string>();
             foreach (RecoveredRow r in result.Rows)
             {
-                _allRows.Add(new RecoveredRowViewModel(r));
+                _allRows.Add(new RecoveredRowViewModel(r, result.TransactionFor(r.TransactionId)));
                 tables.Add(r.Table.QualifiedName);
             }
 
@@ -124,7 +124,7 @@ public sealed class MainViewModel : ObservableObject
             foreach (UpdateEvent u in result.Updates)
             {
                 _updateEvents.Add(u);
-                Updates.Add(new UpdateEventViewModel(u));
+                Updates.Add(new UpdateEventViewModel(u, result.TransactionFor(u.TransactionId)));
             }
 
             InsertCount = result.InsertCount;

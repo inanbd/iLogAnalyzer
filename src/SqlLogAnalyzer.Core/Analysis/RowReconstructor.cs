@@ -84,7 +84,7 @@ namespace SqlLogAnalyzer.Core.Analysis
                 if (before is null || after is null) return null;
 
                 (ColumnSchema keyColumn, SqlValue keyValue) = KeyOf(table, before);
-                foreach (UpdateEvent ev in DiffColumns(table, location, before, after, mod.Lsn, keyColumn, keyValue))
+                foreach (UpdateEvent ev in DiffColumns(table, location, before, after, mod.Lsn, keyColumn, keyValue, mod.TransactionId))
                 {
                     rowEvents.Add(ev);
                 }
@@ -115,7 +115,7 @@ namespace SqlLogAnalyzer.Core.Analysis
 
         private static IEnumerable<UpdateEvent> DiffColumns(
             TableSchema table, PageSlot location, DataRecord before, DataRecord after, LogSequenceNumber lsn,
-            ColumnSchema keyColumn, SqlValue keyValue)
+            ColumnSchema keyColumn, SqlValue keyValue, TransactionId transactionId)
         {
             for (int i = 0; i < before.Columns.Count && i < after.Columns.Count; i++)
             {
@@ -123,7 +123,7 @@ namespace SqlLogAnalyzer.Core.Analysis
                 DecodedColumn a = after.Columns[i];
                 if (!ValueEquals(b.Value, a.Value))
                 {
-                    yield return new UpdateEvent(table, location, b.Column, b.Value, a.Value, lsn, keyColumn, keyValue);
+                    yield return new UpdateEvent(table, location, b.Column, b.Value, a.Value, lsn, keyColumn, keyValue, transactionId);
                 }
             }
         }

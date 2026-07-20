@@ -23,12 +23,16 @@ independently‑verifiable implementation.
 - **Opens raw `.ldf` transaction log files and `.trn` log backups** and walks their
   physical structure (file header page, log blocks, log records) with no dependency on
   a running SQL Server.
-- **Reconstructs INSERT and DELETE row changes**, decoding every column of each row
-  image into typed, human‑readable values.
+- **Reconstructs INSERT, DELETE and UPDATE changes**, decoding every column into typed,
+  human‑readable values. For UPDATEs it recovers the **old → new** value of each changed
+  column by replaying the log delta onto the row's full image.
 - **Recovers deleted data**: generates a ready‑to‑review T‑SQL script of `INSERT`
-  statements that restore the deleted rows exactly as they were.
-- **Previews changes** in a grid (operation, table, LSN, per‑column values) via a
-  cross‑platform CLI and a Windows WPF desktop app.
+  statements that restore the deleted rows exactly as they were — plus an **UPDATE
+  rollback** script that reverts changed columns to their original values.
+- **Attaches a timestamp and session (SPID)** to every change (from the transaction's
+  begin record), and supports **date‑range filtering**.
+- **Previews changes** in a grid (time, operation, table, LSN, per‑column values, a
+  column‑updates tab) via a cross‑platform CLI and a Windows WPF desktop app.
 - **Exports** to a SQL recovery script or CSV.
 - **Restores rows with IDENTITY columns** correctly (wraps the inserts in
   `SET IDENTITY_INSERT`), and handles non‑`dbo` schemas.
@@ -57,17 +61,18 @@ pure fixed‑length records, embedded quotes, and Unicode incl. emoji (surrogate
 | Read `.trn` transaction‑log backups | ✅ Done (same reader) |
 | Analyze **INSERT** operations | ✅ Done |
 | Analyze **DELETE** operations | ✅ Done |
+| Analyze **UPDATE** (before/after values) | ✅ Done (`LOP_MODIFY_ROW`, fixed columns) |
 | Recover / roll back deleted records | ✅ Done (INSERT restore script) |
+| Roll back UPDATEs to original values | ✅ Done (UPDATE revert script) |
 | Decode all common data types | ✅ Done & verified |
-| Preview grid: operation, table, LSN, column values | ✅ Done |
-| Filter by operation type | ✅ Done |
-| Filter by table | ✅ Done |
-| Export to SQL script | ✅ Done |
-| Export to CSV | ✅ Done |
-| Analyze **UPDATE** (before/after) | 🚧 Operation detected; value‑delta decoding on the [roadmap](docs/ROADMAP.md) |
+| Transaction **time** & **session (SPID)** columns | ✅ Done (`LOP_BEGIN_XACT`) |
+| Filter by **date range** | ✅ Done (`--from` / `--to`) |
+| Preview grid: time, operation, table, LSN, column values | ✅ Done |
+| Filter by operation type / table | ✅ Done |
+| Export to SQL script / CSV | ✅ Done |
+| Analyze **UPDATE** on variable-length columns | 🚧 `LOP_MODIFY_COLUMNS` on the [roadmap](docs/ROADMAP.md) |
+| Login **name** (SID → login) | 🚧 Roadmap (SPID is shown today) |
 | Analyze **DDL** operations | 🚧 Roadmap |
-| Transaction time / login name columns | 🚧 Roadmap (needs `LOP_BEGIN_XACT` parsing) |
-| Filter by date range | 🚧 Roadmap (depends on transaction time) |
 | Export directly to a live database | 🚧 Roadmap (the generated script runs against a live DB today) |
 | Live (online) database analysis via `fn_dblog` | 🚧 Roadmap |
 | Automatic schema discovery from the `.mdf` | 🚧 Roadmap (schema is supplied as JSON today) |
@@ -127,12 +132,17 @@ dotnet run --project src/SqlLogAnalyzer.Cli -- \
 Output:
 
 ```
-Found 11 row change(s): 7 INSERT, 4 DELETE
+Found 9 row image(s): 5 INSERT, 4 DELETE; 6 column update(s) reconstructed
 
-0000002a:000001c0:0001  LOP_DELETE_ROWS  dbo.Employees
-    Id=2, IsActive=0, Age=45, Score=-50, Salary=7500.5, Balance=0.0001, ...
+2026-07-20 06:07:21 spid55  LOP_DELETE_ROWS  sales.Orders
+    OrderId=2, RowVer=-9223372036854775808, Qty=NULL, ...
+...
+UPDATE changes (reconstructed old -> new):
+    2026-07-20 06:07:20 spid55  sales.Orders.Qty (OrderId=1): 3  ->  5
+    2026-07-20 06:07:21 spid55  sales.Orders.Total (OrderId=1): 250.75  ->  999.99
 ...
 Wrote recovery script for 4 deleted row(s) to restore_deleted.sql
+Wrote UPDATE rollback script (6 change(s)) to restore_deleted.revert-updates.sql
 ```
 
 ### The Windows desktop app

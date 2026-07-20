@@ -27,8 +27,15 @@ public sealed class UpdateEventViewModel
 {
     private readonly UpdateEvent _event;
 
-    public UpdateEventViewModel(UpdateEvent ev) => _event = ev;
+    public UpdateEventViewModel(UpdateEvent ev, TransactionInfo? tx)
+    {
+        _event = ev;
+        When = tx?.BeginTime?.ToString("yyyy-MM-dd HH:mm:ss.fff") ?? "";
+        Spid = tx is null ? "" : "spid" + tx.Spid;
+    }
 
+    public string When { get; }
+    public string Spid { get; }
     public string Table => _event.Table.QualifiedName;
     public string Row => $"{_event.KeyColumn.Name}={_event.KeyValue.Display}";
     public string Column => _event.Column.Name;
@@ -42,9 +49,11 @@ public sealed class RecoveredRowViewModel
 {
     private readonly RecoveredRow _row;
 
-    public RecoveredRowViewModel(RecoveredRow row)
+    public RecoveredRowViewModel(RecoveredRow row, TransactionInfo? tx = null)
     {
         _row = row;
+        When = tx?.BeginTime?.ToString("yyyy-MM-dd HH:mm:ss.fff") ?? "";
+        Spid = tx is null ? "" : "spid" + tx.Spid;
         var columns = new List<ColumnValueViewModel>(row.Row.Columns.Count);
         foreach (DecodedColumn c in row.Row.Columns)
         {
@@ -54,6 +63,8 @@ public sealed class RecoveredRowViewModel
         Columns = columns;
     }
 
+    public string When { get; }
+    public string Spid { get; }
     public string Operation => LogOperations.Name(_row.Operation);
     public string Verb => _row.Verb;
     public string Table => _row.Table.QualifiedName;

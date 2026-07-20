@@ -144,15 +144,23 @@ namespace SqlLogAnalyzer.Core.TypeSystem
 
         private static SqlValue DecodeDateTime(ReadOnlySpan<byte> data)
         {
-            // On disk the time portion precedes the date portion (verified empirically):
-            //   [0..4) uint32  1/300-second clock ticks since midnight
-            //   [4..8) int32   day offset from 1900-01-01 (may be negative)
+            DateTime value = ReadSqlDateTime(data);
+            return SqlValue.From(value, value.ToString("yyyy-MM-dd HH:mm:ss.fff", CultureInfo.InvariantCulture));
+        }
+
+        /// <summary>
+        /// Reads an 8-byte SQL Server <c>datetime</c> value. The time portion precedes the
+        /// date portion (verified empirically): <c>[0..4)</c> = 1/300-second clock ticks
+        /// since midnight, <c>[4..8)</c> = signed day offset from 1900-01-01. Reused to
+        /// decode transaction begin times out of LOP_BEGIN_XACT records.
+        /// </summary>
+        public static DateTime ReadSqlDateTime(ReadOnlySpan<byte> data)
+        {
             var r = new SpanReader(data);
             uint ticks300 = r.ReadUInt32();
             int days = r.ReadInt32();
             long realTicks = (long)Math.Round(ticks300 * (TimeSpan.TicksPerSecond / 300.0));
-            DateTime value = SqlEpoch1900.AddDays(days).AddTicks(realTicks);
-            return SqlValue.From(value, value.ToString("yyyy-MM-dd HH:mm:ss.fff", CultureInfo.InvariantCulture));
+            return SqlEpoch1900.AddDays(days).AddTicks(realTicks);
         }
 
         private static SqlValue DecodeDate(ReadOnlySpan<byte> data)

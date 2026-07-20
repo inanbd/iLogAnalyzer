@@ -43,6 +43,8 @@ internal static class Program
         {
             IncludeInserts = !options.DeletesOnly,
             IncludeDeletes = true,
+            FromTime = options.FromTime,
+            ToTime = options.ToTime,
         };
 
         Console.WriteLine($"Scanning {options.LogPath} ...");
@@ -80,7 +82,8 @@ internal static class Program
         {
             string op = LogOperations.Name(row.Operation);
             string flag = row.SpansSectorBoundary ? "  [!] crosses sector boundary" : "";
-            Console.WriteLine($"{row.Lsn}  {op,-16} {row.Table.QualifiedName}{flag}");
+            string when = When(result.TransactionFor(row.TransactionId));
+            Console.WriteLine($"{when}  {op,-16} {row.Table.QualifiedName}{flag}");
 
             var sb = new StringBuilder("    ");
             int shown = 0;
@@ -104,9 +107,16 @@ internal static class Program
         Console.WriteLine("UPDATE changes (reconstructed old -> new):");
         foreach (UpdateEvent u in result.Updates)
         {
-            Console.WriteLine($"    {u.Table.QualifiedName} [{u.Location}] {u.Column.Name}: " +
-                              $"{Truncate(u.OldValue.Display, 40)}  ->  {Truncate(u.NewValue.Display, 40)}");
+            string when = When(result.TransactionFor(u.TransactionId));
+            Console.WriteLine($"    {when}  {u.Table.QualifiedName}.{u.Column.Name} ({u.KeyColumn.Name}={u.KeyValue.Display}): " +
+                              $"{Truncate(u.OldValue.Display, 32)}  ->  {Truncate(u.NewValue.Display, 32)}");
         }
+    }
+
+    private static string When(SqlLogAnalyzer.Core.Logging.TransactionInfo? tx)
+    {
+        if (tx?.BeginTime is null) return new string(' ', 19) + "     ";
+        return $"{tx.BeginTime:yyyy-MM-dd HH:mm:ss} spid{tx.Spid}";
     }
 
     private static string Truncate(string s, int max) =>

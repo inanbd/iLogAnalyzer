@@ -16,26 +16,30 @@ so progress stays honest and verifiable against the SQL Server oracle in
   for identity tables and type‑correct temporal / big‑numeric literals.
 - **Live round‑trip proven**: recovered rows restored into a real SQL Server and
   confirmed byte‑exact (`tools/testdata/verify_restore.sh`).
-- CLI + WPF preview, CSV / SQL export, table & operation filters.
+- **UPDATE reconstruction** (`LOP_MODIFY_ROW`): typed old→new values via Page:Slot
+  correlation, plus an UPDATE‑rollback script — verified live across smallint/money/
+  date/bigint/bit.
+- **Transaction metadata** (`LOP_BEGIN_XACT`): each change carries a begin **time** and
+  **SPID**, and **date‑range filtering** (`--from`/`--to`) keys off them.
+- CLI + WPF preview (with Time/Session + a Column‑updates tab), CSV / SQL export,
+  table & operation filters.
 - Sector‑boundary awareness (flags rows affected by torn‑write parity stamps).
 - Graceful handling of non‑log input (`.mdf`, random bytes) with zero false positives.
 
 ## Near term 🚧
 
-1. **UPDATE (`LOP_MODIFY_ROW` / `LOP_MODIFY_COLUMNS`).** The operation is already
-   detected; decode the before/after value fragments so updates show old→new and can be
-   rolled back. Ground truth: `fn_dblog` `[RowLog Contents 0/1]`.
-2. **Transaction metadata (`LOP_BEGIN_XACT`).** Parse transaction name, SPID, **begin
-   time**, and user SID. Unlocks the *Time* and *Login* preview columns and **date‑range
-   filtering** — both first‑class SysTools features.
-3. **Sector‑stamp reconstruction.** Recover the one content byte displaced by each
+1. **UPDATE for variable-length / multi-column changes (`LOP_MODIFY_COLUMNS`).** In-place
+   fixed-column updates (`LOP_MODIFY_ROW`) are done; extend the same replay approach to
+   the more complex `LOP_MODIFY_COLUMNS` records (variable-length grows/shrinks).
+2. **Sector‑stamp reconstruction.** Recover the one content byte displaced by each
    sector parity stamp so boundary‑crossing rows decode losslessly instead of being
    flagged.
-4. **Group rows into transactions.** Present a transaction tree (begin → operations →
+3. **Group rows into transactions.** Present a transaction tree (begin → operations →
    commit/abort) and let recovery honor transaction boundaries and commit state.
-5. **Resolve the in‑block LSN slot.** Enumerate every record in a block sequentially so
+4. **Resolve the in‑block LSN slot.** Enumerate every record in a block sequentially so
    the reported LSN is the full `vlf:block:slot` that matches fn_dblog, instead of the
    current block‑granularity `vlf:block:????`.
+5. **User SID → login name.** Surface the transaction owner's login (needs SID mapping).
 
 ## Medium term 🔭
 
