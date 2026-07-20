@@ -16,20 +16,30 @@ namespace SqlLogAnalyzer.Core.Analysis
             DataRecord row,
             LogSequenceNumber lsn,
             long fileOffset,
-            bool spansSectorBoundary = false)
+            PageSlot location = default,
+            bool spansSectorBoundary = false,
+            byte[]? imageBytes = null)
         {
             Operation = operation;
             Table = table;
             Row = row;
             Lsn = lsn;
             FileOffset = fileOffset;
+            Location = location;
             SpansSectorBoundary = spansSectorBoundary;
+            ImageBytes = imageBytes ?? System.Array.Empty<byte>();
         }
 
         public LogOperation Operation { get; }
         public TableSchema Table { get; }
         public DataRecord Row { get; }
         public LogSequenceNumber Lsn { get; }
+
+        /// <summary>The row's physical address (file:page:slot), used to correlate its log records.</summary>
+        public PageSlot Location { get; }
+
+        /// <summary>The raw physical record bytes of the row image (used to overlay UPDATE deltas).</summary>
+        public byte[] ImageBytes { get; }
 
         /// <summary>Byte offset of the row image within the log file (useful for diagnostics).</summary>
         public long FileOffset { get; }

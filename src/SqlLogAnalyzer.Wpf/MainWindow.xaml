@@ -18,6 +18,7 @@
                 <Button Content="Scan" Command="{Binding ScanCommand}" FontWeight="Bold" />
                 <Separator />
                 <Button Content="Export Recovery SQL…" Command="{Binding ExportRecoveryCommand}" ToolTip="Generate INSERT statements that restore deleted rows" />
+                <Button Content="Export UPDATE Rollback…" Command="{Binding ExportRevertUpdatesCommand}" ToolTip="Generate UPDATE statements that revert reconstructed column changes" />
                 <Button Content="Export CSV…" Command="{Binding ExportCsvCommand}" />
             </ToolBar>
             <ToolBar>
@@ -74,19 +75,32 @@
 
             <GridSplitter Grid.Row="1" Height="5" HorizontalAlignment="Stretch" Background="#FFE0E0E0" />
 
-            <DockPanel Grid.Row="2">
-                <TextBlock DockPanel.Dock="Top" Margin="2,4" FontWeight="Bold"
-                           Text="Selected row — reconstructed column values" />
-                <DataGrid ItemsSource="{Binding SelectedRow.Columns}"
-                          AutoGenerateColumns="False" IsReadOnly="True"
-                          GridLinesVisibility="All" HeadersVisibility="Column">
-                    <DataGrid.Columns>
-                        <DataGridTextColumn Header="Column" Binding="{Binding Name}" Width="220" />
-                        <DataGridTextColumn Header="Type" Binding="{Binding Type}" Width="140" />
-                        <DataGridTextColumn Header="Value" Binding="{Binding Value}" Width="*" FontFamily="Consolas" />
-                    </DataGrid.Columns>
-                </DataGrid>
-            </DockPanel>
+            <TabControl Grid.Row="2">
+                <TabItem Header="Selected row — column values">
+                    <DataGrid ItemsSource="{Binding SelectedRow.Columns}"
+                              AutoGenerateColumns="False" IsReadOnly="True"
+                              GridLinesVisibility="All" HeadersVisibility="Column">
+                        <DataGrid.Columns>
+                            <DataGridTextColumn Header="Column" Binding="{Binding Name}" Width="220" />
+                            <DataGridTextColumn Header="Type" Binding="{Binding Type}" Width="140" />
+                            <DataGridTextColumn Header="Value" Binding="{Binding Value}" Width="*" FontFamily="Consolas" />
+                        </DataGrid.Columns>
+                    </DataGrid>
+                </TabItem>
+                <TabItem Header="Column updates (old → new)">
+                    <DataGrid ItemsSource="{Binding Updates}"
+                              AutoGenerateColumns="False" IsReadOnly="True"
+                              GridLinesVisibility="All" HeadersVisibility="Column">
+                        <DataGrid.Columns>
+                            <DataGridTextColumn Header="Table" Binding="{Binding Table}" Width="150" />
+                            <DataGridTextColumn Header="Row" Binding="{Binding Row}" Width="140" />
+                            <DataGridTextColumn Header="Column" Binding="{Binding Column}" Width="140" />
+                            <DataGridTextColumn Header="Old value" Binding="{Binding OldValue}" Width="*" FontFamily="Consolas" />
+                            <DataGridTextColumn Header="New value" Binding="{Binding NewValue}" Width="*" FontFamily="Consolas" />
+                        </DataGrid.Columns>
+                    </DataGrid>
+                </TabItem>
+            </TabControl>
         </Grid>
     </DockPanel>
 </Window>

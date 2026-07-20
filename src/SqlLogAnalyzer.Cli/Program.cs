@@ -49,10 +49,12 @@ internal static class Program
         AnalysisResult result = analyzer.AnalyzeFile(options.LogPath, scanOptions);
 
         Console.WriteLine();
-        Console.WriteLine($"Found {result.Rows.Count} row change(s): {result.InsertCount} INSERT, {result.DeleteCount} DELETE");
+        Console.WriteLine($"Found {result.Rows.Count} row image(s): {result.InsertCount} INSERT, {result.DeleteCount} DELETE; " +
+                          $"{result.UpdateCount} column update(s) reconstructed");
         Console.WriteLine();
 
         PrintTable(result, options.MaxColumns);
+        PrintUpdates(result);
 
         if (options.RecoverPath is not null)
         {
@@ -60,6 +62,13 @@ internal static class Program
             File.WriteAllText(options.RecoverPath, script);
             Console.WriteLine();
             Console.WriteLine($"Wrote recovery script for {result.DeleteCount} deleted row(s) to {options.RecoverPath}");
+
+            if (result.UpdateCount > 0)
+            {
+                string revertPath = Path.ChangeExtension(options.RecoverPath, ".revert-updates.sql");
+                File.WriteAllText(revertPath, RecoveryScriptWriter.BuildRevertUpdatesScript(result.Updates));
+                Console.WriteLine($"Wrote UPDATE rollback script ({result.UpdateCount} change(s)) to {revertPath}");
+            }
         }
 
         return 0;
@@ -84,6 +93,19 @@ internal static class Program
             }
 
             Console.WriteLine(sb.ToString());
+        }
+    }
+
+    private static void PrintUpdates(AnalysisResult result)
+    {
+        if (result.Updates.Count == 0) return;
+
+        Console.WriteLine();
+        Console.WriteLine("UPDATE changes (reconstructed old -> new):");
+        foreach (UpdateEvent u in result.Updates)
+        {
+            Console.WriteLine($"    {u.Table.QualifiedName} [{u.Location}] {u.Column.Name}: " +
+                              $"{Truncate(u.OldValue.Display, 40)}  ->  {Truncate(u.NewValue.Display, 40)}");
         }
     }
 

@@ -17,6 +17,7 @@ namespace SqlLogAnalyzer.Wpf.ViewModels;
 public sealed class MainViewModel : ObservableObject
 {
     private readonly ObservableCollection<RecoveredRowViewModel> _allRows = new();
+    private readonly List<UpdateEvent> _updateEvents = new();
 
     private string? _logPath;
     private string? _schemaPath;
@@ -30,22 +31,26 @@ public sealed class MainViewModel : ObservableObject
     public MainViewModel()
     {
         Rows = new ObservableCollection<RecoveredRowViewModel>();
+        Updates = new ObservableCollection<UpdateEventViewModel>();
         TableFilters = new ObservableCollection<string> { "(all tables)" };
 
         OpenSchemaCommand = new RelayCommand(OpenSchema);
         OpenLogCommand = new RelayCommand(OpenLog, () => _schemas.Count > 0);
         ScanCommand = new RelayCommand(Scan, () => _logPath is not null && _schemas.Count > 0);
         ExportRecoveryCommand = new RelayCommand(ExportRecovery, () => DeleteCount > 0);
+        ExportRevertUpdatesCommand = new RelayCommand(ExportRevertUpdates, () => _updateEvents.Count > 0);
         ExportCsvCommand = new RelayCommand(ExportCsv, () => _allRows.Count > 0);
     }
 
     public ObservableCollection<RecoveredRowViewModel> Rows { get; }
+    public ObservableCollection<UpdateEventViewModel> Updates { get; }
     public ObservableCollection<string> TableFilters { get; }
 
     public ICommand OpenSchemaCommand { get; }
     public ICommand OpenLogCommand { get; }
     public ICommand ScanCommand { get; }
     public ICommand ExportRecoveryCommand { get; }
+    public ICommand ExportRevertUpdatesCommand { get; }
     public ICommand ExportCsvCommand { get; }
 
     public string? LogPath { get => _logPath; set => SetProperty(ref _logPath, value); }
@@ -114,6 +119,14 @@ public sealed class MainViewModel : ObservableObject
                 tables.Add(r.Table.QualifiedName);
             }
 
+            _updateEvents.Clear();
+            Updates.Clear();
+            foreach (UpdateEvent u in result.Updates)
+            {
+                _updateEvents.Add(u);
+                Updates.Add(new UpdateEventViewModel(u));
+            }
+
             InsertCount = result.InsertCount;
             DeleteCount = result.DeleteCount;
             OnPropertyChanged(nameof(InsertCount));
@@ -126,8 +139,8 @@ public sealed class MainViewModel : ObservableObject
             OnPropertyChanged(nameof(TableFilter));
 
             ApplyFilter();
-            StatusText = $"Found {result.Rows.Count} change(s): {InsertCount} INSERT, {DeleteCount} DELETE. " +
-                         $"{DeleteCount} deleted row(s) can be recovered.";
+            StatusText = $"Found {result.Rows.Count} row image(s): {InsertCount} INSERT, {DeleteCount} DELETE; " +
+                         $"{result.UpdateCount} column update(s). {DeleteCount} deleted row(s) can be recovered.";
         }
         catch (Exception ex)
         {
@@ -157,6 +170,15 @@ public sealed class MainViewModel : ObservableObject
         foreach (RecoveredRowViewModel r in _allRows) models.Add(r.Model);
         File.WriteAllText(dialog.FileName, RecoveryScriptWriter.BuildRestoreDeletedScript(models));
         StatusText = $"Wrote recovery script to {dialog.FileName}";
+    }
+
+    private void ExportRevertUpdates()
+    {
+        var dialog = new SaveFileDialog { Filter = "SQL script (*.sql)|*.sql", FileName = "revert_updates.sql" };
+        if (dialog.ShowDialog() != true) return;
+
+        File.WriteAllText(dialog.FileName, RecoveryScriptWriter.BuildRevertUpdatesScript(_updateEvents));
+        StatusText = $"Wrote UPDATE rollback script to {dialog.FileName}";
     }
 
     private void ExportCsv()

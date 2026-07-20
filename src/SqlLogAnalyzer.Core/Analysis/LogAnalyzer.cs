@@ -47,26 +47,45 @@ namespace SqlLogAnalyzer.Core.Analysis
 
             var scanner = new LogScanner(_tables);
             IReadOnlyList<RecoveredRow> rows = scanner.Scan(log, options);
-            return new AnalysisResult(log, rows);
+            IReadOnlyList<RawRowModification> mods = scanner.ScanModifications(log.Bytes.Span);
+
+            var updates = new List<UpdateEvent>();
+            foreach (TableSchema table in _tables)
+            {
+                var tableRows = new List<RecoveredRow>();
+                foreach (RecoveredRow r in rows)
+                {
+                    if (ReferenceEquals(r.Table, table)) tableRows.Add(r);
+                }
+
+                updates.AddRange(RowReconstructor.Reconstruct(table, tableRows, mods));
+            }
+
+            return new AnalysisResult(log, rows, updates);
         }
     }
 
     /// <summary>The outcome of a log analysis: the recovered row changes plus quick roll-ups.</summary>
     public sealed class AnalysisResult
     {
-        public AnalysisResult(TransactionLogFile log, IReadOnlyList<RecoveredRow> rows)
+        public AnalysisResult(TransactionLogFile log, IReadOnlyList<RecoveredRow> rows, IReadOnlyList<UpdateEvent>? updates = null)
         {
             Log = log;
             Rows = rows;
+            Updates = updates ?? System.Array.Empty<UpdateEvent>();
         }
 
         public TransactionLogFile Log { get; }
 
-        /// <summary>All reconstructed DML row changes, in the order they appear in the log.</summary>
+        /// <summary>All reconstructed INSERT/DELETE row images, in the order they appear in the log.</summary>
         public IReadOnlyList<RecoveredRow> Rows { get; }
+
+        /// <summary>Column value changes reconstructed from UPDATE (LOP_MODIFY_ROW) records.</summary>
+        public IReadOnlyList<UpdateEvent> Updates { get; }
 
         public int InsertCount => Count(LogOperation.InsertRows);
         public int DeleteCount => Count(LogOperation.DeleteRows);
+        public int UpdateCount => Updates.Count;
 
         /// <summary>The subset that were DELETEs (the rows recoverable via BuildRestoreDeletedScript).</summary>
         public IEnumerable<RecoveredRow> DeletedRows

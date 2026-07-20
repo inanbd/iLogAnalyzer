@@ -22,6 +22,21 @@ public sealed class ColumnValueViewModel
     public bool IsNull { get; }
 }
 
+/// <summary>One reconstructed column UPDATE (old -> new) shown in the Updates grid.</summary>
+public sealed class UpdateEventViewModel
+{
+    private readonly UpdateEvent _event;
+
+    public UpdateEventViewModel(UpdateEvent ev) => _event = ev;
+
+    public string Table => _event.Table.QualifiedName;
+    public string Row => $"{_event.KeyColumn.Name}={_event.KeyValue.Display}";
+    public string Column => _event.Column.Name;
+    public string OldValue => _event.OldValue.Display;
+    public string NewValue => _event.NewValue.Display;
+    public string Location => _event.Location.ToString();
+}
+
 /// <summary>A reconstructed DML row change shown in the main transactions grid.</summary>
 public sealed class RecoveredRowViewModel
 {

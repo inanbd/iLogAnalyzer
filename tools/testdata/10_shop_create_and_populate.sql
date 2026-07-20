@@ -96,9 +96,16 @@ VALUES
  (2, 'GIZMO-02',  0.01, 0, NULL, '2026-06-30T18:30:00');
 GO
 
--- UPDATEs: a small in-place fixed change and a growing variable change.
-UPDATE sales.Orders SET Qty = 5 WHERE OrderId = 1;
-UPDATE sales.Orders SET Comment = 'approved - expedite shipping immediately please' WHERE OrderId = 3;
+-- UPDATEs. Fixed-length in-place changes become LOP_MODIFY_ROW (one per column,
+-- across several types to validate the offset->column mapper); the growing
+-- variable-length change becomes LOP_MODIFY_COLUMNS.
+UPDATE sales.Orders SET Qty       = 5            WHERE OrderId = 1;  -- smallint  @ off 16
+UPDATE sales.Orders SET Total     = 999.9900     WHERE OrderId = 1;  -- money     @ off 36
+UPDATE sales.Orders SET OrderDate = '2027-12-25' WHERE OrderId = 2;  -- date      @ off 44
+UPDATE sales.Orders SET IsRush    = 1            WHERE OrderId = 3;  -- bit (packed byte)
+UPDATE ref.Products SET Price     = 29.9900      WHERE ProductId = 1;-- money in a fixed-only table
+UPDATE sales.Orders SET RowVer    = 1234          WHERE OrderId = 2;  -- bigint, 8-byte change
+UPDATE sales.Orders SET Comment   = 'approved - expedite shipping immediately please' WHERE OrderId = 3;
 GO
 
 -- The recovery targets: every order, and one product.

@@ -42,9 +42,19 @@ namespace SqlLogAnalyzer.Core.Analysis
         // record's slot. The current slot is the record's ordinal among ALL records in
         // the block, which a targeted scan does not enumerate, so the LSN is reported at
         // block granularity (slot unresolved).
+        private const int HdrPageNumberOffset = 24;       // uint32  data page number
+        private const int HdrFileIdOffset = 28;           // uint16  data file id
+        private const int HdrSlotOffset = 30;             // uint16  slot on the data page
         private const int HdrOperationOffset = 22;        // byte  (LogOperation)
         private const int HdrContextOffset = 23;          // byte  (== 0x01 for LCX_HEAP)
         private const int MaxHeaderToImageDistance = 160; // how far back the header may sit
+
+        // LOP_MODIFY_ROW body layout (offsets from the record start), verified empirically
+        // for single‑region heap modifications (Num Elements == 6).
+        private const int ModOffsetInRowOffset = 56;      // uint16  byte offset within the row
+        private const int ModLengthOffset = 58;           // uint16  length of the changed region
+        private const int ModOldBytesOffset = 76;         // old bytes start here; new bytes at +RoundUpTo4(len)
+        private const byte ContextHeap = 0x01;
 
         private readonly IReadOnlyList<TableSchema> _tables;
 
@@ -82,7 +92,7 @@ namespace SqlLogAnalyzer.Core.Analysis
                     if (fixedEnd != FixedRegionEnd(table)) continue;
                     if (p + fixedEnd + 2 > data.Length) continue;
 
-                    if (!TryLocateHeader(data, p, out LogOperation op, out LogSequenceNumber lsn))
+                    if (!TryLocateHeader(data, p, out LogOperation op, out LogSequenceNumber lsn, out PageSlot location))
                     {
                         continue;
                     }
@@ -94,7 +104,10 @@ namespace SqlLogAnalyzer.Core.Analysis
                     if (record == null) continue;
 
                     bool spansBoundary = CrossesSectorBoundary(p, record.ByteLength);
-                    results.Add(new RecoveredRow(op, table, record, lsn, p, spansBoundary));
+                    byte[] imageBytes = record.ByteLength > 0 && p + record.ByteLength <= data.Length
+                        ? data.Slice(p, record.ByteLength).ToArray()
+                        : System.Array.Empty<byte>();
+                    results.Add(new RecoveredRow(op, table, record, lsn, p, location, spansBoundary, imageBytes));
                     break; // a byte offset belongs to at most one table
                 }
             }
@@ -128,18 +141,19 @@ namespace SqlLogAnalyzer.Core.Analysis
             return end;
         }
 
-        private static bool TryLocateHeader(ReadOnlySpan<byte> data, int imageOffset, out LogOperation op, out LogSequenceNumber lsn)
+        private static bool TryLocateHeader(ReadOnlySpan<byte> data, int imageOffset, out LogOperation op, out LogSequenceNumber lsn, out PageSlot location)
         {
             op = LogOperation.Unknown;
             lsn = default;
+            location = default;
 
             int lowest = Math.Max(0, imageOffset - MaxHeaderToImageDistance);
             for (int s = imageOffset - 24; s >= lowest; s--)
             {
-                if (s + HdrOperationOffset + 1 >= data.Length) continue;
+                if (s < 0 || s + HdrSlotOffset + 2 > data.Length) continue;
                 if (data[s + HdrFixedLenMarkerOffset] != (HdrFixedLenMarker & 0xFF)) continue;
                 if (data[s + HdrFixedLenMarkerOffset + 1] != (HdrFixedLenMarker >> 8)) continue;
-                if (data[s + HdrContextOffset] != 0x01) continue;
+                if (data[s + HdrContextOffset] != ContextHeap) continue;
 
                 byte code = data[s + HdrOperationOffset];
                 if (code != (byte)LogOperation.InsertRows &&
@@ -153,11 +167,59 @@ namespace SqlLogAnalyzer.Core.Analysis
                 lsn = LogSequenceNumber.AtBlock(
                     ReadUInt32(data, s + HdrCurrentLsnVlfOffset),
                     ReadUInt32(data, s + HdrCurrentLsnBlockOffset));
+                location = ReadPageSlot(data, s);
                 return true;
             }
 
             return false;
         }
+
+        private static PageSlot ReadPageSlot(ReadOnlySpan<byte> data, int headerStart) => new PageSlot(
+            (ushort)(data[headerStart + HdrFileIdOffset] | (data[headerStart + HdrFileIdOffset + 1] << 8)),
+            ReadUInt32(data, headerStart + HdrPageNumberOffset),
+            (ushort)(data[headerStart + HdrSlotOffset] | (data[headerStart + HdrSlotOffset + 1] << 8)));
+
+        /// <summary>
+        /// Finds LOP_MODIFY_ROW deltas in the log. These have no full row image, so they
+        /// are located directly by their header signature (fixed-length marker, op 0x04,
+        /// context LCX_HEAP) and their body is parsed for the changed byte range.
+        /// Correlating a delta to a table happens later, via <see cref="RawRowModification.Location"/>.
+        /// </summary>
+        public IReadOnlyList<RawRowModification> ScanModifications(ReadOnlySpan<byte> data)
+        {
+            var results = new List<RawRowModification>();
+            int start = data.Length > TransactionLogFile.HeaderPageSize ? TransactionLogFile.HeaderPageSize : 0;
+
+            for (int s = start; s + ModOldBytesOffset < data.Length; s++)
+            {
+                if (data[s + HdrFixedLenMarkerOffset] != (HdrFixedLenMarker & 0xFF)) continue;
+                if (data[s + HdrFixedLenMarkerOffset + 1] != (HdrFixedLenMarker >> 8)) continue;
+                if (data[s + HdrOperationOffset] != (byte)LogOperation.ModifyRow) continue;
+                if (data[s + HdrContextOffset] != ContextHeap) continue;
+
+                int offsetInRow = data[s + ModOffsetInRowOffset] | (data[s + ModOffsetInRowOffset + 1] << 8);
+                int length = data[s + ModLengthOffset] | (data[s + ModLengthOffset + 1] << 8);
+
+                // Guard: a real row-column change is a small range at a plausible row offset.
+                if (length <= 0 || length > 8060 || offsetInRow < 4 || offsetInRow > 8060) continue;
+
+                int oldStart = s + ModOldBytesOffset;
+                int newStart = oldStart + RoundUpTo4(length);
+                if (newStart + length > data.Length) continue;
+
+                byte[] oldBytes = data.Slice(oldStart, length).ToArray();
+                byte[] newBytes = data.Slice(newStart, length).ToArray();
+                var lsn = LogSequenceNumber.AtBlock(
+                    ReadUInt32(data, s + HdrCurrentLsnVlfOffset),
+                    ReadUInt32(data, s + HdrCurrentLsnBlockOffset));
+
+                results.Add(new RawRowModification(ReadPageSlot(data, s), lsn, offsetInRow, oldBytes, newBytes, s));
+            }
+
+            return results;
+        }
+
+        private static int RoundUpTo4(int n) => (n + 3) & ~3;
 
         private static DataRecord? TryDecode(ReadOnlySpan<byte> data, int imageOffset, TableSchema table)
         {
