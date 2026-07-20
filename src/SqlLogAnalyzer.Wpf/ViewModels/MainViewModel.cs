@@ -1,6 +1,7 @@
 using System.Collections.Generic;
 using System.Collections.ObjectModel;
 using System.IO;
+using System.Linq;
 using System.Windows.Input;
 using Microsoft.Win32;
 using SqlLogAnalyzer.Core.Analysis;
@@ -19,11 +20,30 @@ public sealed class MainViewModel : ObservableObject
     private readonly ObservableCollection<RecoveredRowViewModel> _allRows = new();
     private readonly List<UpdateEvent> _updateEvents = new();
 
+    /// <summary>A ready-to-adapt example so users can see the expected schema format.</summary>
+    public const string ExampleSchema =
+@"-- Paste your CREATE TABLE script here (SSMS ""Script Table as > CREATE To"" works),
+-- or a JSON schema. Columns must be in the table's declared order.
+CREATE TABLE [dbo].[Employees](
+    [Id]        [int]            IDENTITY(1,1) NOT NULL,
+    [IsActive]  [bit]            NOT NULL,
+    [Salary]    [money]          NOT NULL,
+    [Balance]   [decimal](18, 4) NOT NULL,
+    [HireDate]  [date]           NOT NULL,
+    [CreatedAt] [datetime]       NOT NULL,
+    [FirstName] [varchar](50)    NOT NULL,
+    [LastName]  [nvarchar](50)   NOT NULL,
+    [Notes]     [varchar](200)   NULL,
+    CONSTRAINT [PK_Employees] PRIMARY KEY CLUSTERED ([Id] ASC)
+);";
+
     private string? _logPath;
     private string? _schemaPath;
+    private string _schemaText = ExampleSchema;
+    private string _schemaSummary = "No schema loaded.";
     private IReadOnlyList<TableSchema> _schemas = new List<TableSchema>();
     private RecoveredRowViewModel? _selectedRow;
-    private string _statusText = "Load a schema (JSON) and open a transaction log to begin.";
+    private string _statusText = "Load or paste a schema (CREATE TABLE or JSON), then open a transaction log.";
     private bool _showInserts = true;
     private bool _showDeletes = true;
     private string _tableFilter = "(all tables)";
@@ -35,6 +55,8 @@ public sealed class MainViewModel : ObservableObject
         TableFilters = new ObservableCollection<string> { "(all tables)" };
 
         OpenSchemaCommand = new RelayCommand(OpenSchema);
+        ApplySchemaTextCommand = new RelayCommand(ApplySchemaText);
+        LoadExampleCommand = new RelayCommand(() => SchemaText = ExampleSchema);
         OpenLogCommand = new RelayCommand(OpenLog, () => _schemas.Count > 0);
         ScanCommand = new RelayCommand(Scan, () => _logPath is not null && _schemas.Count > 0);
         ExportRecoveryCommand = new RelayCommand(ExportRecovery, () => DeleteCount > 0);
@@ -47,6 +69,8 @@ public sealed class MainViewModel : ObservableObject
     public ObservableCollection<string> TableFilters { get; }
 
     public ICommand OpenSchemaCommand { get; }
+    public ICommand ApplySchemaTextCommand { get; }
+    public ICommand LoadExampleCommand { get; }
     public ICommand OpenLogCommand { get; }
     public ICommand ScanCommand { get; }
     public ICommand ExportRecoveryCommand { get; }
@@ -56,6 +80,12 @@ public sealed class MainViewModel : ObservableObject
     public string? LogPath { get => _logPath; set => SetProperty(ref _logPath, value); }
     public string? SchemaPath { get => _schemaPath; set => SetProperty(ref _schemaPath, value); }
     public string StatusText { get => _statusText; set => SetProperty(ref _statusText, value); }
+
+    /// <summary>The CREATE TABLE / JSON schema text the user can paste or edit directly.</summary>
+    public string SchemaText { get => _schemaText; set => SetProperty(ref _schemaText, value); }
+
+    /// <summary>A short description of the currently loaded schema (table names + column counts).</summary>
+    public string SchemaSummary { get => _schemaSummary; private set => SetProperty(ref _schemaSummary, value); }
 
     public RecoveredRowViewModel? SelectedRow
     {
@@ -81,14 +111,55 @@ public sealed class MainViewModel : ObservableObject
 
         try
         {
-            _schemas = SchemaLoader.LoadFile(dialog.FileName);
+            SchemaText = File.ReadAllText(dialog.FileName);
             SchemaPath = dialog.FileName;
-            StatusText = $"Loaded {_schemas.Count} table schema(s). Now open a transaction log.";
+            ApplySchemas(SchemaLoader.LoadFile(dialog.FileName), Path.GetFileName(dialog.FileName));
         }
         catch (Exception ex)
         {
-            StatusText = $"Failed to load schema: {ex.Message}";
+            SchemaFailed(ex, Path.GetFileName(dialog.FileName));
         }
+    }
+
+    private void ApplySchemaText()
+    {
+        if (string.IsNullOrWhiteSpace(SchemaText))
+        {
+            StatusText = "Paste a CREATE TABLE script or JSON schema first, or click Load Example.";
+            return;
+        }
+
+        try
+        {
+            ApplySchemas(SchemaLoader.LoadText(SchemaText), "pasted text");
+        }
+        catch (Exception ex)
+        {
+            SchemaFailed(ex, "pasted text");
+        }
+    }
+
+    private void ApplySchemas(IReadOnlyList<TableSchema> schemas, string source)
+    {
+        _schemas = schemas;
+        if (schemas.Count == 0)
+        {
+            SchemaSummary = "No tables found.";
+            StatusText = $"No CREATE TABLE (or JSON table) was found in {source}. " +
+                         "Make sure the script contains a CREATE TABLE statement.";
+            return;
+        }
+
+        SchemaSummary = "Loaded " + string.Join(", ",
+            schemas.Select(t => $"{t.QualifiedName} ({t.Columns.Count} cols)"));
+        StatusText = $"Loaded {schemas.Count} table schema(s) from {source}. Now open a transaction log and Scan.";
+    }
+
+    private void SchemaFailed(Exception ex, string source)
+    {
+        _schemas = new List<TableSchema>();
+        SchemaSummary = "Schema error.";
+        StatusText = $"Could not read the schema from {source}: {ex.Message}";
     }
 
     private void OpenLog()

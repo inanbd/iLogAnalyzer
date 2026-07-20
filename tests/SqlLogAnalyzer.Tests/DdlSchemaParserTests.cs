@@ -123,6 +123,45 @@ namespace SqlLogAnalyzer.Tests
             Assert.Equal("dbo.Real", only.QualifiedName);
         }
 
+        // SSMS "Script Table as > CREATE To" brackets both names AND types, adds COLLATE,
+        // and a PRIMARY KEY CLUSTERED (...) WITH (...) ON [PRIMARY] constraint.
+        private const string SsmsOrdersDdl = @"
+            SET ANSI_NULLS ON
+            GO
+            CREATE TABLE [sales].[Orders](
+                [OrderId] [int] IDENTITY(1,1) NOT NULL,
+                [RowVer] [bigint] NOT NULL,
+                [Qty] [smallint] NULL,
+                [IsRush] [bit] NULL,
+                [UnitPrice] [decimal](38, 10) NOT NULL,
+                [Total] [money] NOT NULL,
+                [OrderDate] [date] NOT NULL,
+                [ShipTime] [time](0) NULL,
+                [OrderedAt] [datetime2](3) NOT NULL,
+                [CustomerName] [nvarchar](60) COLLATE SQL_Latin1_General_CP1_CI_AS NOT NULL,
+                [Comment] [varchar](300) NULL,
+                [TrackingCode] [varchar](40) NULL,
+             CONSTRAINT [PK_Orders] PRIMARY KEY CLUSTERED ([OrderId] ASC) WITH (PAD_INDEX = OFF) ON [PRIMARY]
+            ) ON [PRIMARY]
+            GO";
+
+        [Fact]
+        public void Parses_SsmsStyle_BracketedTypeNames()
+        {
+            TableSchema orders = Assert.Single(SqlDdlSchemaParser.Parse(SsmsOrdersDdl));
+            AssertPhysicallyEqual(TestSchemas.Orders(), orders);
+        }
+
+        [Fact]
+        public void SkipsComputedColumns()
+        {
+            // A non-persisted computed column is not stored in the row, so it is skipped.
+            IReadOnlyList<ColumnSchema> cols =
+                SqlDdlSchemaParser.Parse("CREATE TABLE dbo.T ([A] [int] NOT NULL, [Full] AS ([A] + 1), [B] [int] NOT NULL)")
+                    .Single().Columns;
+            Assert.Equal(new[] { "A", "B" }, cols.Select(c => c.Name).ToArray());
+        }
+
         [Fact]
         public void SchemaLoader_DetectsJsonVersusDdl_ByContent()
         {

@@ -20,8 +20,12 @@ namespace SqlLogAnalyzer.Core.Schema
             @"CREATE\s+TABLE\s+(?<name>(\[[^\]]+\]|""[^""]+""|\w+)(\s*\.\s*(\[[^\]]+\]|""[^""]+""|\w+))?)\s*\(",
             RegexOptions.IgnoreCase | RegexOptions.Singleline);
 
+        // Both the column name AND the type may be bracketed / double-quoted, e.g. SSMS
+        // "Script Table as CREATE" emits `[Id] [int] IDENTITY(1,1) NOT NULL`.
         private static readonly Regex ColumnRx = new Regex(
-            @"^\s*(\[(?<name>[^\]]+)\]|""(?<name>[^""]+)""|(?<name>\w+))\s+(?<type>\w+)\s*(\(\s*(?<args>[^)]*)\))?(?<rest>.*)$",
+            @"^\s*(\[(?<name>[^\]]+)\]|""(?<name>[^""]+)""|(?<name>\w+))\s+" +
+            @"(\[(?<type>[^\]]+)\]|""(?<type>[^""]+)""|(?<type>\w+))" +
+            @"\s*(\(\s*(?<args>[^)]*)\))?(?<rest>.*)$",
             RegexOptions.IgnoreCase | RegexOptions.Singleline);
 
         private static readonly HashSet<string> ConstraintKeywords = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
@@ -79,6 +83,10 @@ namespace SqlLogAnalyzer.Core.Schema
 
             string name = m.Groups["name"].Value;
             string type = m.Groups["type"].Value;
+
+            // Computed column (`Col AS <expr>`): not stored (unless PERSISTED), so it does
+            // not occupy a slot in the row image — skip it rather than fail on "AS".
+            if (type.Equals("AS", System.StringComparison.OrdinalIgnoreCase)) return false;
             string args = m.Groups["args"].Success ? m.Groups["args"].Value : string.Empty;
             string rest = m.Groups["rest"].Value;
 

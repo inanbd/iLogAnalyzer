@@ -134,10 +134,12 @@ dotnet run --project src/SqlLogAnalyzer.Cli -- \
 dotnet run --project src/SqlLogAnalyzer.Cli -- YourDb_log.ldf --schema your_tables.json
 ```
 
-The DDL parser handles bracketed / schema-qualified names, `IDENTITY`, typed facets
-(`decimal(18,4)`, `nvarchar(50)`, `time(0)`, `varchar(max)`), comments and batch
-separators, and ignores non-`CREATE TABLE` statements and table-level constraints — so
-you can point it straight at your real schema script.
+The DDL parser handles **SSMS "Script Table as → CREATE" output** — bracketed *names and
+types* (`[Id] [int]`, `[Name] [nvarchar](50)`), `COLLATE`, `IDENTITY`, typed facets
+(`decimal(18,4)`, `time(0)`, `varchar(max)`), `PRIMARY KEY CLUSTERED (…) WITH (…) ON
+[PRIMARY]`, comments and `GO` batch separators — and ignores non-`CREATE TABLE`
+statements, table-level constraints and computed columns. Point it straight at your real
+schema script.
 
 Output:
 
@@ -159,7 +161,14 @@ Wrote UPDATE rollback script (6 change(s)) to restore_deleted.revert-updates.sql
 
 Open **`SqlLogAnalyzer.Desktop.sln`** in Visual Studio on Windows (or
 `dotnet build src/SqlLogAnalyzer.Wpf/SqlLogAnalyzer.Wpf.csproj`) and run. The app:
-Load Schema → Open Log → Scan → preview the grid → **Export Recovery SQL** / **Export CSV**.
+
+1. **Schema** — paste a `CREATE TABLE` script (SSMS *Script Table as → CREATE* output
+   works, brackets and all) or JSON into the text box and click **Apply Schema**, click
+   **Load Example** to see the format, or **Load from File…**. The panel reports which
+   tables were loaded (or tells you if none were found).
+2. **Open Log** (`.ldf`/`.trn`) → **Scan**.
+3. Preview the grid (time, operation, table, values), the **Column updates** tab, then
+   **Export Recovery SQL** / **Export UPDATE Rollback** / **Export CSV**.
 
 > The WPF project sets `EnableWindowsTargeting`, so it also *compiles* on Linux/macOS
 > (`dotnet build …/SqlLogAnalyzer.Wpf.csproj`) for CI checks — it just can't *run* there.

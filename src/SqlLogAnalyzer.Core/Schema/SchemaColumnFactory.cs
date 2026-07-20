@@ -5,8 +5,8 @@ namespace SqlLogAnalyzer.Core.Schema
     /// <summary>
     /// Maps a SQL type name + facets to a column on a <see cref="TableSchema.Builder"/>.
     /// Shared by every schema source (JSON, CREATE TABLE DDL) so they interpret types
-    /// identically. <paramref name="precision"/> / <paramref name="scale"/> use -1 to mean
-    /// "unspecified", so an explicit 0 (e.g. <c>time(0)</c>) is honored.
+    /// identically. <c>precision</c> / <c>scale</c> use -1 to mean "unspecified", so an
+    /// explicit 0 (e.g. <c>time(0)</c>) is honored.
     /// </summary>
     public static class SchemaColumnFactory
     {

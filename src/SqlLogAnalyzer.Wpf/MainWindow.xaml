@@ -13,9 +13,8 @@
         <!-- Toolbar -->
         <ToolBarTray DockPanel.Dock="Top">
             <ToolBar>
-                <Button Content="1. Load Schema…" Command="{Binding OpenSchemaCommand}" ToolTip="Load a JSON file describing the table(s) to decode" />
-                <Button Content="2. Open Log (.ldf/.trn)…" Command="{Binding OpenLogCommand}" ToolTip="Open a transaction log file or log backup" />
-                <Button Content="Scan" Command="{Binding ScanCommand}" FontWeight="Bold" />
+                <Button Content="② Open Log (.ldf/.trn)…" Command="{Binding OpenLogCommand}" ToolTip="Open a transaction log file or log backup" />
+                <Button Content="③ Scan" Command="{Binding ScanCommand}" FontWeight="Bold" />
                 <Separator />
                 <Button Content="Export Recovery SQL…" Command="{Binding ExportRecoveryCommand}" ToolTip="Generate INSERT statements that restore deleted rows" />
                 <Button Content="Export UPDATE Rollback…" Command="{Binding ExportRevertUpdatesCommand}" ToolTip="Generate UPDATE statements that revert reconstructed column changes" />
@@ -29,6 +28,24 @@
                 <ComboBox Width="180" ItemsSource="{Binding TableFilters}" SelectedItem="{Binding TableFilter}" />
             </ToolBar>
         </ToolBarTray>
+
+        <!-- Step 1: Schema. Paste CREATE TABLE / JSON here, or load from a file. -->
+        <Expander DockPanel.Dock="Top" IsExpanded="True" Margin="4,3"
+                  Header="① Schema — paste a CREATE TABLE script (SSMS output works) or JSON, then Apply — or load one from a file">
+            <DockPanel Margin="4,6,4,4">
+                <StackPanel DockPanel.Dock="Right" Width="170" Margin="8,0,0,0">
+                    <Button Content="Apply Schema ▸" Command="{Binding ApplySchemaTextCommand}" FontWeight="Bold" Padding="4" />
+                    <Button Content="Load Example" Command="{Binding LoadExampleCommand}" Margin="0,6,0,0" Padding="4" />
+                    <Button Content="Load from File…" Command="{Binding OpenSchemaCommand}" Margin="0,6,0,0" Padding="4" />
+                    <TextBlock Text="{Binding SchemaSummary}" TextWrapping="Wrap" Margin="0,10,0,0" FontSize="11" Foreground="#2E7D32" />
+                </StackPanel>
+                <TextBox Text="{Binding SchemaText, UpdateSourceTrigger=PropertyChanged}"
+                         AcceptsReturn="True" AcceptsTab="True" FontFamily="Consolas" FontSize="12"
+                         Height="150" TextWrapping="NoWrap"
+                         VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Auto"
+                         ToolTip="Paste a CREATE TABLE statement (or a JSON schema) and click Apply Schema." />
+            </DockPanel>
+        </Expander>
 
         <!-- Status bar -->
         <StatusBar DockPanel.Dock="Bottom">
