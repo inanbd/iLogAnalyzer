@@ -51,7 +51,18 @@ so progress stays honest and verifiable against the SQL Server oracle in
    (`sys.sysschobjs`, `sys.sysrscols`, `sys.sysallocunits`) so the user no longer has to
    supply a JSON schema, and so `AllocUnitId` → table resolution works from the files
    alone.
-7. **DDL operations.** Surface `CREATE` / `ALTER` / `DROP` recorded in the log.
+7. **DDL operations recorded *in the log*.** Surface `CREATE` / `ALTER` / `DROP` as
+   events, and ideally recover a table's schema history from the log itself. Recovering
+   rows *across* an `ALTER TABLE ADD`/`DROP COLUMN` is already done — the caller supplies
+   the migration script and the analyzer replays it into one physical layout per shape
+   (see `TableLayoutHistory` and §3.1 of `LDF-FORMAT.md`) — but deriving that history
+   without the script is not.
+7b. **Repairing sector‑stamped bytes from a second image.** SQL Server overwrites one
+   byte at each 512‑byte sector start (§1.1), which the analyzer flags but cannot undo.
+   In practice the log often holds another image of the same row at the same Page:Slot
+   (its INSERT, say) whose stamped bytes fall elsewhere; where two images agree except at
+   sector starts, the intact bytes could be substituted safely. In dataset 3 this would
+   turn 8 of 11 byte‑exact recovered rows into 10 of 11.
 8. **Off‑row LOB & row‑overflow.** Decode `text` / `ntext` / `image` and `(max)` values
    that live on separate pages / allocation units.
 9. **Multi‑VLF & wrapped logs.** Full VLF header parsing and sequencing for large logs

@@ -171,9 +171,15 @@ CREATE TABLE [dbo].[Employees](
             return;
         }
 
-        SchemaSummary = "Loaded " + string.Join(", ",
-            schemas.Select(t => $"{t.QualifiedName} ({t.Columns.Count} cols)"));
-        StatusText = $"Loaded {schemas.Count} table schema(s) from {source}. Now open a transaction log and Scan.";
+        // A table with a schema history contributes one entry per physical layout, so
+        // report distinct tables and name the layout where there is more than one.
+        SchemaSummary = "Loaded " + string.Join(", ", schemas.Select(t =>
+            t.VersionLabel is null
+                ? $"{t.QualifiedName} ({t.Columns.Count} cols)"
+                : $"{t.QualifiedName} [{t.VersionLabel}] ({t.Columns.Count} cols)"));
+        int tableCount = schemas.Select(t => t.QualifiedName).Distinct(StringComparer.OrdinalIgnoreCase).Count();
+        string layouts = schemas.Count > tableCount ? $" ({schemas.Count} physical layouts)" : string.Empty;
+        StatusText = $"Loaded {tableCount} table schema(s){layouts} from {source}. Now open a transaction log and Scan.";
     }
 
     private void SchemaFailed(Exception ex, string source)
@@ -295,7 +301,7 @@ CREATE TABLE [dbo].[Employees](
             bool isDelete = r.Verb == "DELETE";
             if (isDelete && !_showDeletes) continue;
             if (!isDelete && r.Verb == "INSERT" && !_showInserts) continue;
-            if (_tableFilter != "(all tables)" && r.Table != _tableFilter) continue;
+            if (_tableFilter != "(all tables)" && r.QualifiedTable != _tableFilter) continue;
             Rows.Add(r);
         }
     }
@@ -307,7 +313,9 @@ CREATE TABLE [dbo].[Employees](
 
         var models = new List<RecoveredRow>();
         foreach (RecoveredRowViewModel r in _allRows) models.Add(r.Model);
-        File.WriteAllText(dialog.FileName, RecoveryScriptWriter.BuildRestoreDeletedScript(models));
+        // Pass the schemas so a table with a layout history restores into its *current*
+        // definition rather than into whichever layout each row happened to be written with.
+        File.WriteAllText(dialog.FileName, RecoveryScriptWriter.BuildRestoreDeletedScript(models, _schemas));
         StatusText = $"Wrote recovery script to {dialog.FileName}";
     }
 
@@ -326,10 +334,10 @@ CREATE TABLE [dbo].[Employees](
         if (dialog.ShowDialog() != true) return;
 
         using var writer = new StreamWriter(dialog.FileName);
-        writer.WriteLine("LSN,Operation,Table,SpansSectorBoundary,Preview");
+        writer.WriteLine("LSN,Operation,Table,SpansSectorBoundary,LayoutUncertain,Preview");
         foreach (RecoveredRowViewModel r in Rows)
         {
-            writer.WriteLine($"{Csv(r.Lsn)},{Csv(r.Operation)},{Csv(r.Table)},{r.SpansSectorBoundary},{Csv(r.Preview)}");
+            writer.WriteLine($"{Csv(r.Lsn)},{Csv(r.Operation)},{Csv(r.Table)},{r.SpansSectorBoundary},{r.LayoutUncertain},{Csv(r.Preview)}");
         }
 
         StatusText = $"Exported {Rows.Count} row(s) to {dialog.FileName}";

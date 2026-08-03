@@ -36,7 +36,7 @@ internal static class Program
     private static int Analyze(CommandLine options)
     {
         IReadOnlyList<TableSchema> tables = SchemaLoader.LoadFile(options.SchemaPath);
-        Console.WriteLine($"Loaded {tables.Count} table schema(s) from {options.SchemaPath}");
+        PrintSchemas(tables, options.SchemaPath);
 
         var analyzer = new LogAnalyzer().AddTables(tables);
         var scanOptions = new ScanOptions
@@ -60,7 +60,7 @@ internal static class Program
 
         if (options.RecoverPath is not null)
         {
-            string script = RecoveryScriptWriter.BuildRestoreDeletedScript(result.Rows);
+            string script = RecoveryScriptWriter.BuildRestoreDeletedScript(result.Rows, tables);
             File.WriteAllText(options.RecoverPath, script);
             Console.WriteLine();
             Console.WriteLine($"Wrote recovery script for {result.DeleteCount} deleted row(s) to {options.RecoverPath}");
@@ -76,14 +76,60 @@ internal static class Program
         return 0;
     }
 
+    /// <summary>
+    /// Reports the layouts loaded, grouping a table's successive versions together so a
+    /// schema history reads as one table with several shapes rather than several tables.
+    /// </summary>
+    private static void PrintSchemas(IReadOnlyList<TableSchema> tables, string path)
+    {
+        var byTable = new Dictionary<string, List<TableSchema>>(StringComparer.OrdinalIgnoreCase);
+        var order = new List<string>();
+        foreach (TableSchema t in tables)
+        {
+            if (!byTable.TryGetValue(t.QualifiedName, out List<TableSchema>? versions))
+            {
+                byTable[t.QualifiedName] = versions = new List<TableSchema>();
+                order.Add(t.QualifiedName);
+            }
+
+            versions.Add(t);
+        }
+
+        Console.WriteLine($"Loaded {order.Count} table schema(s) from {path}");
+        foreach (string name in order)
+        {
+            List<TableSchema> versions = byTable[name];
+            if (versions.Count == 1 && versions[0].VersionLabel is null)
+            {
+                Console.WriteLine($"  {name}: {versions[0].Columns.Count} columns");
+                continue;
+            }
+
+            Console.WriteLine($"  {name}: {versions.Count} physical layout(s) over its history");
+            foreach (TableSchema v in versions)
+            {
+                int droppedCount = 0;
+                foreach (ColumnSchema c in v.Columns)
+                {
+                    if (c.IsDropped) droppedCount++;
+                }
+
+                string dropNote = droppedCount > 0 ? $", incl. {droppedCount} dropped placeholder(s)" : string.Empty;
+                Console.WriteLine($"    {v.VersionLabel}: {v.Columns.Count} columns{dropNote}");
+            }
+        }
+    }
+
     private static void PrintTable(AnalysisResult result, int maxColumns)
     {
         foreach (RecoveredRow row in result.Rows)
         {
             string op = LogOperations.Name(row.Operation);
-            string flag = row.SpansSectorBoundary ? "  [!] crosses sector boundary" : "";
+            var flags = new StringBuilder();
+            if (row.SpansSectorBoundary) flags.Append("  [!] crosses sector boundary");
+            if (row.LayoutUncertain) flags.Append("  [!] no layout matched this row's column count");
             string when = When(result.TransactionFor(row.TransactionId));
-            Console.WriteLine($"{when}  {op,-16} {row.Table.QualifiedName}{flag}");
+            Console.WriteLine($"{when}  {op,-16} {row.Table.DisplayName}{flags}");
 
             var sb = new StringBuilder("    ");
             int shown = 0;
@@ -91,6 +137,7 @@ internal static class Program
             {
                 if (shown >= maxColumns) { sb.Append(", ..."); break; }
                 if (shown > 0) sb.Append(", ");
+                if (c.Column.IsDropped) sb.Append("(dropped) ");
                 sb.Append(c.Name).Append('=').Append(Truncate(c.Value.Display, 32));
                 shown++;
             }

@@ -32,6 +32,13 @@ independently‑verifiable implementation.
 - **Recovers deleted data**: generates a ready‑to‑review T‑SQL script of `INSERT`
   statements that restore the deleted rows exactly as they were — plus an **UPDATE
   rollback** script that reverts changed columns to their original values.
+- **Survives schema changes.** `ALTER TABLE ADD`/`DROP COLUMN` is metadata‑only in SQL
+  Server — existing rows are never rewritten — so a log that spans a schema change holds
+  row images in several different physical layouts, and a row deleted *today* may still
+  be in a layout the table no longer has. Give the analyzer the table's migration script
+  (the `CREATE` plus the `ALTER`s) and it replays it into one layout per shape, decodes
+  each row with the layout it was actually written under, and reports which one matched.
+  See [Recovering across a schema change](#recovering-across-a-schema-change).
 - **Attaches a timestamp and session (SPID)** to every change (from the transaction's
   begin record), and supports **date‑range filtering**.
 - **Previews changes** in a grid (time, operation, table, LSN, per‑column values, a
@@ -73,9 +80,10 @@ pure fixed‑length records, embedded quotes, and Unicode incl. emoji (surrogate
 | Preview grid: time, operation, table, LSN, column values | ✅ Done |
 | Filter by operation type / table | ✅ Done |
 | Export to SQL script / CSV | ✅ Done |
+| Recover rows across an **ALTER TABLE** (added / dropped columns) | ✅ Done (replays the DDL into one layout per shape) |
 | Analyze **UPDATE** on variable-length columns | 🚧 `LOP_MODIFY_COLUMNS` on the [roadmap](docs/ROADMAP.md) |
 | Login **name** (SID → login) | 🚧 Roadmap (SPID is shown today) |
-| Analyze **DDL** operations | 🚧 Roadmap |
+| Analyze **DDL** operations as log events | 🚧 Roadmap (the *effect* of ALTER on row layout is handled) |
 | Export directly to a live database | 🚧 Roadmap (the generated script runs against a live DB today) |
 | Live (online) database analysis via `fn_dblog` | 🚧 Roadmap |
 | Automatic schema discovery from the `.mdf` | 🚧 Roadmap (schema is supplied as JSON today) |
@@ -159,6 +167,64 @@ UPDATE changes (reconstructed old -> new):
 Wrote recovery script for 4 deleted row(s) to restore_deleted.sql
 Wrote UPDATE rollback script (6 change(s)) to restore_deleted.revert-updates.sql
 ```
+
+### Recovering across a schema change
+
+If the table has been altered since the rows you want were written, hand the analyzer the
+table's **migration history** — the `CREATE TABLE` plus every `ALTER TABLE` that followed
+it — rather than its definition as it stands today:
+
+```sql
+CREATE TABLE dbo.Orders ( ... , Weight REAL NOT NULL, ... , Notes NVARCHAR(100) NULL, ... );
+GO
+ALTER TABLE dbo.Orders DROP COLUMN Weight;
+ALTER TABLE dbo.Orders DROP COLUMN Notes;
+ALTER TABLE dbo.Orders ADD Priority TINYINT NOT NULL CONSTRAINT DF_Priority DEFAULT (5);
+ALTER TABLE dbo.Orders ADD Comment  VARCHAR(50) NULL;
+```
+
+```
+Loaded 1 table schema(s) from alter_schema.sql
+  dbo.Orders: 4 physical layout(s) over its history
+    v1 as created: 15 columns
+    v2 dropped Weight; dropped Notes; added Priority: 16 columns, incl. 2 dropped placeholder(s)
+    ...
+2026-08-03 22:00:43 spid51  LOP_DELETE_ROWS  dbo.Orders [v1 as created]
+    OrderId=7, CustomerId=2119, ...
+2026-08-03 22:00:44 spid51  LOP_DELETE_ROWS  dbo.Orders [v4 added Comment]
+    OrderId=101, CustomerId=2001, ...
+```
+
+Why this matters, and why the current definition is not enough:
+
+- Dropping a column **does not free its storage**. A dropped fixed‑length column keeps
+  its byte range in every row written afterwards; a dropped variable‑length column keeps
+  its ordinal. Decode with a schema that omits them and every column after the hole is
+  read from the wrong bytes.
+- Added columns are **appended**, never backfilled into that hole.
+- So the fixed‑region size can come out *identical* on both sides of a schema change —
+  in the example above, dropping 4 bytes and adding 1 + 3 leaves it unchanged. Matching
+  on size alone would silently decode old rows as new ones. The analyzer also matches the
+  record's own column count, which `ADD COLUMN` always raises, and flags any row whose
+  layout it cannot identify exactly rather than quietly guessing.
+
+The generated restore script targets the table **as it is now**: columns dropped since a
+row was written are left out of the `INSERT` (their recovered data is preserved in a
+trailing comment, since there is nowhere to put it back), and columns added since are
+left out too, so the table's own `DEFAULT` applies — which is the value SQL Server itself
+served for that row.
+
+```sql
+INSERT INTO [dbo].[Orders] ([OrderId], [CustomerId], ...) VALUES (7, 2119, ...);
+  -- LSN 0000002a:00000220:???? | layout v1 as created
+  -- | predates Priority, ShippedOn, Comment (DEFAULT applies)
+  -- | dropped column data NOT restorable: Weight=176.56, Notes=Order note 7 …
+```
+
+A caveat the log itself imposes: a `DROP COLUMN` with no `ADD` alongside it changes
+nothing observable in a row image, so rows written on either side of one are
+indistinguishable. Layouts that are byte‑identical are merged, keeping the earlier one's
+column names.
 
 ### The Windows desktop app
 

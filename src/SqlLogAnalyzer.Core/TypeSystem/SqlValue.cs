@@ -10,12 +10,13 @@ namespace SqlLogAnalyzer.Core.TypeSystem
     /// </summary>
     public readonly struct SqlValue
     {
-        private SqlValue(object? clrValue, string display, bool isNull, bool isUnsupported)
+        private SqlValue(object? clrValue, string display, bool isNull, bool isUnsupported, bool isNotStored = false)
         {
             ClrValue = clrValue;
             Display = display;
             IsNull = isNull;
             IsUnsupported = isUnsupported;
+            IsNotStored = isNotStored;
         }
 
         /// <summary>The decoded .NET value (e.g. <see cref="int"/>, <see cref="string"/>, <see cref="DateTime"/>), or null.</summary>
@@ -30,7 +31,20 @@ namespace SqlLogAnalyzer.Core.TypeSystem
         /// <summary>True when the decoder could not interpret the bytes (e.g. an off-row LOB pointer).</summary>
         public bool IsUnsupported { get; }
 
+        /// <summary>
+        /// True when the column has no slot at all in this row image, because the row was
+        /// written before an <c>ALTER TABLE ... ADD COLUMN</c> that created it. This is
+        /// emphatically not the same as NULL: the row simply predates the column, and SQL
+        /// Server would serve the column's default (or NULL) from metadata when reading it.
+        /// Restoring such a row must omit the column so the table's own default applies.
+        /// </summary>
+        public bool IsNotStored { get; }
+
         public static readonly SqlValue Null = new SqlValue(null, "NULL", isNull: true, isUnsupported: false);
+
+        /// <summary>A column that postdates this row image; see <see cref="IsNotStored"/>.</summary>
+        public static readonly SqlValue NotStored =
+            new SqlValue(null, "<not in row>", isNull: false, isUnsupported: false, isNotStored: true);
 
         public static SqlValue From(object clrValue, string display)
             => new SqlValue(clrValue, display, isNull: false, isUnsupported: false);
@@ -45,6 +59,7 @@ namespace SqlLogAnalyzer.Core.TypeSystem
         public string ToSqlLiteral()
         {
             if (IsNull) return "NULL";
+            if (IsNotStored) return "DEFAULT";
             if (IsUnsupported) return "NULL /* unsupported value */";
 
             switch (ClrValue)

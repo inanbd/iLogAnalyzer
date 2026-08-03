@@ -67,9 +67,19 @@ public sealed class RecoveredRowViewModel
     public string Spid { get; }
     public string Operation => LogOperations.Name(_row.Operation);
     public string Verb => _row.Verb;
-    public string Table => _row.Table.QualifiedName;
+    /// <summary>Table plus the layout version, for display.</summary>
+    public string Table => _row.Table.DisplayName;
+
+    /// <summary>Table alone, for filtering — a table's layout versions must filter as one.</summary>
+    public string QualifiedTable => _row.Table.QualifiedName;
     public string Lsn => _row.Lsn.ToString();
     public bool SpansSectorBoundary => _row.SpansSectorBoundary;
+
+    /// <summary>True when no supplied layout matched this row's column count exactly.</summary>
+    public bool LayoutUncertain => _row.LayoutUncertain;
+
+    /// <summary>True when the row needs checking before use, for either reason.</summary>
+    public bool NeedsVerification => _row.SpansSectorBoundary || _row.LayoutUncertain;
     public int ColumnCount => Columns.Count;
 
     /// <summary>A compact one-line summary of the row's values for the grid.</summary>

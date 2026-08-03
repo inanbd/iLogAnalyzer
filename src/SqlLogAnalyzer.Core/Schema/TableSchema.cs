@@ -14,10 +14,11 @@ namespace SqlLogAnalyzer.Core.Schema
     {
         private readonly ReadOnlyCollection<ColumnSchema> _columns;
 
-        public TableSchema(string name, IEnumerable<ColumnSchema> columns, string? schemaName = null)
+        public TableSchema(string name, IEnumerable<ColumnSchema> columns, string? schemaName = null, string? versionLabel = null)
         {
             Name = name ?? throw new ArgumentNullException(nameof(name));
             SchemaName = schemaName ?? "dbo";
+            VersionLabel = versionLabel;
             var list = (columns ?? throw new ArgumentNullException(nameof(columns))).ToList();
             if (list.Count == 0)
             {
@@ -36,8 +37,45 @@ namespace SqlLogAnalyzer.Core.Schema
         /// <summary><c>schema.table</c> qualified name.</summary>
         public string QualifiedName => $"{SchemaName}.{Name}";
 
-        /// <summary>Columns in physical order.</summary>
+        /// <summary>Columns in physical order, including dropped-column placeholders.</summary>
         public IReadOnlyList<ColumnSchema> Columns => _columns;
+
+        /// <summary>
+        /// Identifies which physical layout of the table this is, when the table's shape
+        /// changed over the life of the log (e.g. "v1 (original)", "v2 (after ALTER)").
+        /// Null for a table with a single, never-altered layout.
+        /// </summary>
+        public string? VersionLabel { get; }
+
+        /// <summary>Columns that still exist in the table — the ones a recovered row can actually be restored into.</summary>
+        public IEnumerable<ColumnSchema> LiveColumns
+        {
+            get
+            {
+                foreach (ColumnSchema c in _columns)
+                {
+                    if (!c.IsDropped) yield return c;
+                }
+            }
+        }
+
+        /// <summary>True when this layout carries the reserved slot of a column dropped by ALTER TABLE.</summary>
+        public bool HasDroppedColumns
+        {
+            get
+            {
+                foreach (ColumnSchema c in _columns)
+                {
+                    if (c.IsDropped) return true;
+                }
+
+                return false;
+            }
+        }
+
+        /// <summary><c>schema.table</c> plus the layout version, for display.</summary>
+        public string DisplayName =>
+            VersionLabel is null ? QualifiedName : $"{QualifiedName} [{VersionLabel}]";
 
         /// <summary>True when any column is an IDENTITY column.</summary>
         public bool HasIdentityColumn
@@ -62,6 +100,8 @@ namespace SqlLogAnalyzer.Core.Schema
             private readonly string _name;
             private readonly string? _schemaName;
             private readonly List<ColumnSchema> _columns = new List<ColumnSchema>();
+            private string? _versionLabel;
+            private bool _nextIsDropped;
 
             internal Builder(string name, string? schemaName)
             {
@@ -71,9 +111,41 @@ namespace SqlLogAnalyzer.Core.Schema
 
             private Builder Add(string name, SqlDataType type, bool nullable, int maxLength = 0, byte precision = 0, byte scale = 0, bool identity = false)
             {
-                _columns.Add(new ColumnSchema(name, type, _columns.Count, nullable, maxLength, precision, scale, identity));
+                bool dropped = _nextIsDropped;
+                _nextIsDropped = false;
+                _columns.Add(new ColumnSchema(name, type, _columns.Count, nullable, maxLength, precision, scale, identity, dropped));
                 return this;
             }
+
+            /// <summary>Labels the physical layout this builder is producing (see <see cref="TableSchema.VersionLabel"/>).</summary>
+            public Builder Version(string label)
+            {
+                _versionLabel = label;
+                return this;
+            }
+
+            /// <summary>
+            /// Marks the next column added as a dropped-column placeholder: it keeps its
+            /// storage slot and NULL-bitmap bit but no longer exists in the table.
+            /// </summary>
+            public Builder Dropped()
+            {
+                _nextIsDropped = true;
+                return this;
+            }
+
+            /// <summary>Re-adds an existing column definition, preserving its facets but renumbering its ordinal.</summary>
+            public Builder Add(ColumnSchema column, bool? dropped = null)
+            {
+                _columns.Add(new ColumnSchema(
+                    column.Name, column.DataType, _columns.Count, column.IsNullable, column.MaxLength,
+                    column.Precision, column.Scale, column.IsIdentity, dropped ?? column.IsDropped));
+                _nextIsDropped = false;
+                return this;
+            }
+
+            /// <summary>The columns added so far (used when deriving one layout version from another).</summary>
+            public IReadOnlyList<ColumnSchema> Columns => _columns;
 
             public Builder Bit(string name, bool nullable = true) => Add(name, SqlDataType.Bit, nullable);
             public Builder TinyInt(string name, bool nullable = true, bool identity = false) => Add(name, SqlDataType.TinyInt, nullable, identity: identity);
@@ -108,7 +180,7 @@ namespace SqlLogAnalyzer.Core.Schema
             public Builder Column(string name, SqlDataType type, bool nullable = true, int maxLength = 0, byte precision = 0, byte scale = 0, bool identity = false)
                 => Add(name, type, nullable, maxLength, precision, scale, identity);
 
-            public TableSchema Build() => new TableSchema(_name, _columns, _schemaName);
+            public TableSchema Build() => new TableSchema(_name, _columns, _schemaName, _versionLabel);
         }
     }
 }

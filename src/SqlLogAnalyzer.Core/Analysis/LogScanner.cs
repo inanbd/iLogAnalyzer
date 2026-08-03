@@ -92,6 +92,7 @@ namespace SqlLogAnalyzer.Core.Analysis
 
         private readonly IReadOnlyList<TableSchema> _tables;
         private readonly int[] _fixedEnds; // precomputed FixedRegionEnd per table (hot-path)
+        private readonly int[] _columnCounts; // precomputed column count per table (hot-path)
         private int _windowStep = WindowStep;
         private int _forwardContext = ForwardContext;
 
@@ -99,7 +100,12 @@ namespace SqlLogAnalyzer.Core.Analysis
         {
             _tables = new List<TableSchema>(tables ?? throw new ArgumentNullException(nameof(tables)));
             _fixedEnds = new int[_tables.Count];
-            for (int i = 0; i < _tables.Count; i++) _fixedEnds[i] = FixedRegionEnd(_tables[i]);
+            _columnCounts = new int[_tables.Count];
+            for (int i = 0; i < _tables.Count; i++)
+            {
+                _fixedEnds[i] = TableLayoutSelector.FixedRegionEnd(_tables[i]);
+                _columnCounts[i] = _tables[i].Columns.Count;
+            }
         }
 
         /// <summary>Test hook: shrink the scan window to force many window boundaries.</summary>
@@ -228,32 +234,47 @@ namespace SqlLogAnalyzer.Core.Analysis
                 if ((status & 0x0E) != 0 || (status & 0x10) == 0) continue;
 
                 int fixedEnd = data[p + 2] | (data[p + 3] << 8);
+                if (p + fixedEnd + 2 > data.Length) continue;
 
-                for (int i = 0; i < _tables.Count; i++)
+                // The record carries its own column count right after the fixed region.
+                // Together with the fixed-region size it identifies which registered layout
+                // wrote this row — which is how rows written on either side of an ALTER
+                // TABLE are told apart, since a dropped column keeps its slot (same size,
+                // same count) while an added one grows both.
+                int embeddedColumns = data[p + fixedEnd] | (data[p + fixedEnd + 1] << 8);
+
+                // A fixed-size-only match (same size, different column count) is still
+                // decoded — a near-miss schema recovers most columns — but is flagged.
+                int match = TableLayoutSelector.Match(
+                    _fixedEnds, _columnCounts, fixedEnd, embeddedColumns, out bool layoutUncertain);
+                if (match < 0) continue;
+
+                if (!TryLocateHeader(data, p, out LogOperation op, out LogSequenceNumber lsn, out PageSlot location, out TransactionId txId))
                 {
-                    if (fixedEnd != _fixedEnds[i]) continue;
-                    if (p + fixedEnd + 2 > data.Length) continue;
-
-                    if (!TryLocateHeader(data, p, out LogOperation op, out LogSequenceNumber lsn, out PageSlot location, out TransactionId txId))
-                    {
-                        continue;
-                    }
-
-                    if (op == LogOperation.InsertRows && !options.IncludeInserts) continue;
-                    if (op == LogOperation.DeleteRows && !options.IncludeDeletes) continue;
-
-                    TableSchema table = _tables[i];
-                    DataRecord? record = TryDecode(data, p, table);
-                    if (record == null) continue;
-
-                    long absoluteOffset = windowFileOffset + p;
-                    bool spansBoundary = CrossesSectorBoundary(absoluteOffset, record.ByteLength);
-                    byte[] imageBytes = record.ByteLength > 0 && p + record.ByteLength <= data.Length
-                        ? data.Slice(p, record.ByteLength).ToArray()
-                        : Array.Empty<byte>();
-                    results.Add(new RecoveredRow(op, table, record, lsn, absoluteOffset, location, spansBoundary, imageBytes, txId));
-                    break; // a byte offset belongs to at most one table
+                    continue;
                 }
+
+                if (op == LogOperation.InsertRows && !options.IncludeInserts) continue;
+                if (op == LogOperation.DeleteRows && !options.IncludeDeletes) continue;
+
+                TableSchema table = _tables[match];
+                DataRecord? record = TryDecode(data, p, table);
+                if (record == null) continue;
+
+                long absoluteOffset = windowFileOffset + p;
+
+                // Judge the sector-boundary risk on the record's true extent, not on its
+                // stored length: a torn-write stamp that lands on the variable-offset array
+                // shrinks the stored length, which would otherwise hide the very damage
+                // this check exists to report. A record whose stored length contradicts its
+                // structure is damaged by definition, so say so outright.
+                int extent = record.Extent;
+                bool spansBoundary = record.LengthIsInconsistent || CrossesSectorBoundary(absoluteOffset, extent);
+                byte[] imageBytes = extent > 0 && p + extent <= data.Length
+                    ? data.Slice(p, extent).ToArray()
+                    : Array.Empty<byte>();
+                results.Add(new RecoveredRow(
+                    op, table, record, lsn, absoluteOffset, location, spansBoundary, imageBytes, txId, layoutUncertain));
             }
         }
 
@@ -308,32 +329,6 @@ namespace SqlLogAnalyzer.Core.Analysis
         }
 
         // ---- Shared helpers -----------------------------------------------------------
-
-        /// <summary>The value SQL Server stores at record offset 2: the end of the fixed-length region.</summary>
-        private static int FixedRegionEnd(TableSchema table)
-        {
-            int end = 4; // 2 status bytes + 2 length bytes
-            int bitRun = 8;
-            foreach (ColumnSchema c in table.Columns)
-            {
-                if (c.DataType == SqlDataType.Bit)
-                {
-                    if (bitRun >= 8) { end += 1; bitRun = 0; }
-                    bitRun++;
-                }
-                else if (c.IsFixedLength)
-                {
-                    bitRun = 8;
-                    end += c.FixedLength;
-                }
-                else
-                {
-                    bitRun = 8;
-                }
-            }
-
-            return end;
-        }
 
         private static bool TryLocateHeader(ReadOnlySpan<byte> data, int imageOffset, out LogOperation op, out LogSequenceNumber lsn, out PageSlot location, out TransactionId transactionId)
         {

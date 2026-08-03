@@ -64,16 +64,26 @@ namespace SqlLogAnalyzer.Core.Records
 
             ushort embeddedColumnCount = new SpanReader(record).PeekAndReadUInt16(columnCountOffset);
 
-            // The column count embedded in the record is authoritative for a faithfully
-            // stored record, but some log-record row images (notably LOP_INSERT_ROWS)
-            // carry a different value in this byte. When a schema is known, clamp the
-            // layout count to the schema size: this fixes those images AND correctly
-            // handles rows written before an ALTER TABLE ... ADD COLUMN (embedded < schema).
-            int layoutColumnCount = System.Math.Min(embeddedColumnCount, schema.Columns.Count);
+            // The record's own column count sized the NULL bitmap when the row was written,
+            // so it — not the schema — decides how many bytes the bitmap occupies and hence
+            // where the variable-length section begins. Trusting the schema here would
+            // misplace the entire variable section for any row whose layout differs from
+            // the schema's, which is exactly what happens after an ALTER TABLE: a row
+            // written before an ADD COLUMN has fewer columns than the schema, and a schema
+            // that omits a dropped column's still-reserved slot has fewer than the row.
+            int layoutColumnCount = embeddedColumnCount;
+            int nullBitmapStart = columnCountOffset + 2;
+            if (layoutColumnCount <= 0 ||
+                nullBitmapStart + (layoutColumnCount + 7) / 8 > record.Length)
+            {
+                // Implausible count (truncated or not actually a record of this shape):
+                // fall back to the schema so a best-effort decode is still attempted.
+                layoutColumnCount = schema.Columns.Count;
+            }
+
             ushort declaredColumnCount = (ushort)layoutColumnCount;
 
             // NULL bitmap
-            int nullBitmapStart = columnCountOffset + 2;
             int nullBitmapBytes = hasNullBitmap ? (layoutColumnCount + 7) / 8 : 0;
             ReadOnlySpan<byte> nullBitmap = hasNullBitmap
                 ? Slice(record, nullBitmapStart, nullBitmapBytes)
@@ -99,8 +109,17 @@ namespace SqlLogAnalyzer.Core.Records
 
             foreach (ColumnSchema column in schema.Columns)
             {
-                bool columnPresent = column.Ordinal < declaredColumnCount;
-                bool isNull = !columnPresent || (hasNullBitmap && IsNullBit(nullBitmap, column.Ordinal));
+                // A column beyond the record's own column count did not exist when this row
+                // was written — an ALTER TABLE ADD COLUMN created it later. It has no slot
+                // here at all, so it must not consume one, and it is "not stored" rather
+                // than NULL: SQL Server would have served its default from metadata.
+                if (column.Ordinal >= declaredColumnCount)
+                {
+                    decoded.Add(new DecodedColumn(column, SqlValue.NotStored));
+                    continue;
+                }
+
+                bool isNull = hasNullBitmap && IsNullBit(nullBitmap, column.Ordinal);
 
                 SqlValue value;
 
@@ -149,7 +168,14 @@ namespace SqlLogAnalyzer.Core.Records
                 byteLength = new SpanReader(record).PeekAndReadUInt16(offsetArrayStart + (variableCount - 1) * 2) & ~ComplexColumnFlag;
             }
 
-            return new DataRecord(recordType, decoded, declaredColumnCount, byteLength);
+            // How far the record must reach on structure alone: past the fixed region, the
+            // column count, the NULL bitmap and the whole variable-offset array. Unlike
+            // byteLength this is derived from counts rather than from a stored offset, so
+            // it survives a corrupted offset entry — which matters because the length is
+            // otherwise used to judge whether the image was corrupted in the first place.
+            int structuralEnd = hasVariable && variableCount > 0 ? variableDataStart : afterNullBitmap;
+
+            return new DataRecord(recordType, decoded, declaredColumnCount, byteLength, structuralEnd);
         }
 
         private static SqlValue DecodeVariable(

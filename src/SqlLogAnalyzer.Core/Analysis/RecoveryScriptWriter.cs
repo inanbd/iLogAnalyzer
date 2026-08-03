@@ -4,6 +4,7 @@ using System.Globalization;
 using System.Text;
 using SqlLogAnalyzer.Core.Logging;
 using SqlLogAnalyzer.Core.Records;
+using SqlLogAnalyzer.Core.Schema;
 using SqlLogAnalyzer.Core.TypeSystem;
 
 namespace SqlLogAnalyzer.Core.Analysis
@@ -22,7 +23,41 @@ namespace SqlLogAnalyzer.Core.Analysis
         /// their original key values; tables without one are left unwrapped (the
         /// statement is an error on non-identity tables).
         /// </summary>
+        /// <param name="schemas">
+        /// Every layout the analyzer was given. When a table has more than one, the last
+        /// is taken to be its current definition, and that — not the layout a row happens
+        /// to have been written with — decides which columns the generated INSERTs may
+        /// name. Omit it when no table has a schema history.
+        /// </param>
+        public static string BuildRestoreDeletedScript(
+            IEnumerable<RecoveredRow> rows, IEnumerable<TableSchema>? schemas)
+        {
+            return BuildRestoreDeletedScript(rows, CurrentLayoutByTable(schemas));
+        }
+
         public static string BuildRestoreDeletedScript(IEnumerable<RecoveredRow> rows)
+        {
+            return BuildRestoreDeletedScript(rows, (Dictionary<string, TableSchema>?)null);
+        }
+
+        /// <summary>
+        /// Maps each table to its layout as of *now* — the last one supplied for it, since
+        /// layout histories come oldest first. A row written before a DROP COLUMN still
+        /// carries that column's data, and the analyzer still reports it, but an INSERT
+        /// naming it would fail; a row written before an ADD COLUMN is missing one the
+        /// table now has.
+        /// </summary>
+        private static Dictionary<string, TableSchema>? CurrentLayoutByTable(IEnumerable<TableSchema>? schemas)
+        {
+            if (schemas == null) return null;
+
+            var current = new Dictionary<string, TableSchema>(StringComparer.OrdinalIgnoreCase);
+            foreach (TableSchema s in schemas) current[s.QualifiedName] = s; // last wins = newest
+            return current;
+        }
+
+        private static string BuildRestoreDeletedScript(
+            IEnumerable<RecoveredRow> rows, Dictionary<string, TableSchema>? currentLayouts)
         {
             var deleted = new List<RecoveredRow>();
             foreach (RecoveredRow r in rows)
@@ -58,10 +93,13 @@ namespace SqlLogAnalyzer.Core.Analysis
                 string bracketed = BracketQualified(list[0].Table.SchemaName, list[0].Table.Name);
                 bool wrapIdentityInsert = list[0].Table.HasIdentityColumn;
 
+                TableSchema? current = null;
+                currentLayouts?.TryGetValue(table, out current);
+
                 if (wrapIdentityInsert) sb.AppendLine($"SET IDENTITY_INSERT {bracketed} ON;");
                 foreach (RecoveredRow r in list)
                 {
-                    sb.AppendLine(BuildInsert(r));
+                    sb.AppendLine(BuildInsert(r, current));
                 }
 
                 if (wrapIdentityInsert) sb.AppendLine($"SET IDENTITY_INSERT {bracketed} OFF;");
@@ -150,25 +188,104 @@ namespace SqlLogAnalyzer.Core.Analysis
             }
         }
 
-        /// <summary>Renders a single reconstructed row as an INSERT statement.</summary>
-        public static string BuildInsert(RecoveredRow row)
+        /// <summary>
+        /// Renders a single reconstructed row as an INSERT statement.
+        ///
+        /// Two kinds of column are deliberately left out of the statement, because the
+        /// table as it stands today cannot accept them:
+        ///   * a column dropped by ALTER TABLE since the row was written — its data is
+        ///     still in the image and is preserved in a trailing comment, but there is no
+        ///     longer a column to put it in;
+        ///   * a column added by ALTER TABLE after the row was written — the row has no
+        ///     value for it, so omitting it lets the table's own DEFAULT apply, which is
+        ///     what SQL Server itself would have served for that row.
+        /// </summary>
+        public static string BuildInsert(RecoveredRow row) => BuildInsert(row, null);
+
+        /// <param name="currentTable">
+        /// The table's layout as it stands today, or null to assume the row's own layout
+        /// is current. A row written before an ALTER TABLE DROP COLUMN still holds the
+        /// dropped column's data under its original name, so without this the generated
+        /// INSERT would name a column the table no longer has — and a row written before
+        /// an ADD COLUMN would not mention the columns whose defaults now apply to it.
+        /// </param>
+        public static string BuildInsert(RecoveredRow row, TableSchema? currentTable)
         {
             var columns = new StringBuilder();
             var values = new StringBuilder();
+            var dropped = new StringBuilder();
+            var present = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            var notStored = new List<string>();
             bool first = true;
+
             foreach (DecodedColumn c in row.Row.Columns)
             {
+                if (c.Column.IsDropped || (currentTable != null && !IsLiveIn(currentTable, c.Name)))
+                {
+                    if (dropped.Length > 0) dropped.Append(", ");
+                    dropped.Append(c.Name).Append('=').Append(c.Value.Display);
+                    continue;
+                }
+
+                if (c.Value.IsNotStored)
+                {
+                    notStored.Add(c.Name);
+                    continue;
+                }
+
+                present.Add(c.Name);
                 if (!first) { columns.Append(", "); values.Append(", "); }
                 first = false;
                 columns.Append(BracketName(c.Name));
                 values.Append(c.Value.ToSqlLiteral());
             }
 
+            // Columns the table has today that this row's layout never had at all: the row
+            // predates the ALTER TABLE that added them, so it holds no value to restore and
+            // the column is left out for the table's DEFAULT to fill in.
+            if (currentTable != null)
+            {
+                foreach (ColumnSchema c in currentTable.LiveColumns)
+                {
+                    if (!present.Contains(c.Name) && !notStored.Contains(c.Name)) notStored.Add(c.Name);
+                }
+            }
+
             string table = BracketQualified(row.Table.SchemaName, row.Table.Name);
-            string note = row.SpansSectorBoundary
-                ? "  -- LSN " + row.Lsn + " *** VERIFY: row crosses a sector boundary; one byte may be a torn-write stamp ***"
-                : "  -- LSN " + row.Lsn;
+            var note = new StringBuilder("  -- LSN ").Append(row.Lsn);
+            if (row.Table.VersionLabel != null) note.Append(" | layout ").Append(row.Table.VersionLabel);
+            if (notStored.Count > 0)
+            {
+                note.Append(" | predates ").Append(string.Join(", ", notStored.ToArray()))
+                    .Append(" (DEFAULT applies)");
+            }
+
+            if (dropped.Length > 0)
+            {
+                note.Append(" | dropped column data NOT restorable: ").Append(dropped);
+            }
+
+            if (row.LayoutUncertain)
+            {
+                note.Append(" *** VERIFY: no registered layout matched this row's column count ***");
+            }
+
+            if (row.SpansSectorBoundary)
+            {
+                note.Append(" *** VERIFY: row crosses a sector boundary; one byte may be a torn-write stamp ***");
+            }
+
             return $"INSERT INTO {table} ({columns}) VALUES ({values});{note}";
+        }
+
+        private static bool IsLiveIn(TableSchema table, string columnName)
+        {
+            foreach (ColumnSchema c in table.LiveColumns)
+            {
+                if (string.Equals(c.Name, columnName, StringComparison.OrdinalIgnoreCase)) return true;
+            }
+
+            return false;
         }
 
         private static string BracketQualified(string schema, string name) =>

@@ -12,13 +12,34 @@ namespace SqlLogAnalyzer.Core.Schema
     /// record decoder needs. Handles bracketed/quoted and schema-qualified names, typed
     /// facets (<c>decimal(18,4)</c>, <c>nvarchar(50)</c>, <c>time(0)</c>, <c>varchar(max)</c>),
     /// <c>IDENTITY</c>, <c>NOT NULL</c>, line/block comments, batch separators, and skips
-    /// table-level constraints. Non-CREATE-TABLE statements are ignored.
+    /// table-level constraints.
+    ///
+    /// <para><c>ALTER TABLE ... ADD</c> and <c>ALTER TABLE ... DROP COLUMN</c> are read too,
+    /// in script order, and replayed through <see cref="TableLayoutHistory"/>. Feeding the
+    /// parser a migration script — the CREATE plus every ALTER that followed it — therefore
+    /// yields every physical layout the table has ever had, which is what recovering rows
+    /// from a log that predates a schema change requires. Any other statement is ignored.</para>
     /// </summary>
     public static class SqlDdlSchemaParser
     {
         private static readonly Regex CreateTableRx = new Regex(
             @"CREATE\s+TABLE\s+(?<name>(\[[^\]]+\]|""[^""]+""|\w+)(\s*\.\s*(\[[^\]]+\]|""[^""]+""|\w+))?)\s*\(",
             RegexOptions.IgnoreCase | RegexOptions.Singleline);
+
+        private static readonly string QualifiedNamePattern =
+            @"(\[[^\]]+\]|""[^""]+""|\w+)(\s*\.\s*(\[[^\]]+\]|""[^""]+""|\w+))?";
+
+        private static readonly Regex AlterTableAddRx = new Regex(
+            @"\bALTER\s+TABLE\s+(?<name>" + QualifiedNamePattern + @")\s+ADD\s+(?<body>.+)$",
+            RegexOptions.IgnoreCase | RegexOptions.Singleline);
+
+        private static readonly Regex AlterTableDropRx = new Regex(
+            @"\bALTER\s+TABLE\s+(?<name>" + QualifiedNamePattern + @")\s+DROP\s+COLUMN\s+(?<body>.+)$",
+            RegexOptions.IgnoreCase | RegexOptions.Singleline);
+
+        // "IF EXISTS" may sit between DROP COLUMN and the column list.
+        private static readonly Regex DropIfExistsRx = new Regex(
+            @"^\s*IF\s+EXISTS\s+", RegexOptions.IgnoreCase);
 
         // Both the column name AND the type may be bracketed / double-quoted, e.g. SSMS
         // "Script Table as CREATE" emits `[Id] [int] IDENTITY(1,1) NOT NULL`.
@@ -35,32 +56,159 @@ namespace SqlLogAnalyzer.Core.Schema
 
         public static IReadOnlyList<TableSchema> ParseFile(string path) => Parse(File.ReadAllText(path));
 
+        /// <summary>
+        /// Parses a DDL script into table layouts. A table that is only ever created yields
+        /// one layout; a table that is later altered yields one layout per physically
+        /// distinct shape it has had, oldest first (see <see cref="TableLayoutHistory"/>).
+        /// </summary>
         public static IReadOnlyList<TableSchema> Parse(string sql)
         {
             if (sql == null) throw new ArgumentNullException(nameof(sql));
             string clean = StripComments(sql);
-            var tables = new List<TableSchema>();
 
-            foreach (Match m in CreateTableRx.Matches(clean))
+            // Statements are replayed in script order so each ALTER lands on the layout
+            // that was current when it ran.
+            var histories = new Dictionary<string, TableLayoutHistory>(StringComparer.OrdinalIgnoreCase);
+            var order = new List<string>();
+
+            foreach (string statement in SplitStatements(clean))
             {
-                int openParen = m.Index + m.Length - 1;
-                int closeParen = MatchingParen(clean, openParen);
-                if (closeParen < 0) continue;
-
-                string body = clean.Substring(openParen + 1, closeParen - openParen - 1);
-                (string schema, string name) = SplitQualifiedName(m.Groups["name"].Value);
-
-                TableSchema.Builder builder = TableSchema.Create(name, schema);
-                int columnCount = 0;
-                foreach (string part in SplitTopLevel(body))
+                TableSchema? created = TryParseCreateTable(statement);
+                if (created != null)
                 {
-                    if (TryAddColumn(builder, part)) columnCount++;
+                    string key = created.QualifiedName;
+                    if (!histories.ContainsKey(key)) order.Add(key);
+                    histories[key] = new TableLayoutHistory(created);
+                    continue;
                 }
 
-                if (columnCount > 0) tables.Add(builder.Build());
+                Match drop = AlterTableDropRx.Match(statement);
+                if (drop.Success)
+                {
+                    if (TryGetHistory(histories, drop.Groups["name"].Value, out TableLayoutHistory? h))
+                    {
+                        h!.DropColumns(ParseDroppedColumnNames(drop.Groups["body"].Value));
+                    }
+
+                    continue;
+                }
+
+                Match add = AlterTableAddRx.Match(statement);
+                if (add.Success)
+                {
+                    if (TryGetHistory(histories, add.Groups["name"].Value, out TableLayoutHistory? h))
+                    {
+                        IReadOnlyList<ColumnSchema> columns = ParseAddedColumns(add.Groups["body"].Value);
+                        if (columns.Count > 0) h!.AddColumns(columns);
+                    }
+                }
+            }
+
+            var tables = new List<TableSchema>();
+            foreach (string key in order)
+            {
+                tables.AddRange(histories[key].Versions);
             }
 
             return tables;
+        }
+
+        private static bool TryGetHistory(
+            Dictionary<string, TableLayoutHistory> histories, string rawName, out TableLayoutHistory? history)
+        {
+            (string schema, string name) = SplitQualifiedName(rawName);
+            if (histories.TryGetValue(schema + "." + name, out history)) return true;
+
+            // An ALTER may omit the schema where the CREATE spelled it out (or vice versa);
+            // fall back to a unique match on the bare table name.
+            history = null;
+            int matches = 0;
+            foreach (KeyValuePair<string, TableLayoutHistory> kv in histories)
+            {
+                int dot = kv.Key.LastIndexOf('.');
+                string bare = dot >= 0 ? kv.Key.Substring(dot + 1) : kv.Key;
+                if (string.Equals(bare, name, StringComparison.OrdinalIgnoreCase))
+                {
+                    history = kv.Value;
+                    matches++;
+                }
+            }
+
+            if (matches == 1) return true;
+            history = null;
+            return false;
+        }
+
+        private static TableSchema? TryParseCreateTable(string statement)
+        {
+            Match m = CreateTableRx.Match(statement);
+            if (!m.Success) return null;
+
+            int openParen = m.Index + m.Length - 1;
+            int closeParen = MatchingParen(statement, openParen);
+            if (closeParen < 0) return null;
+
+            string body = statement.Substring(openParen + 1, closeParen - openParen - 1);
+            (string schema, string name) = SplitQualifiedName(m.Groups["name"].Value);
+
+            TableSchema.Builder builder = TableSchema.Create(name, schema);
+            int columnCount = 0;
+            foreach (string part in SplitTopLevel(body))
+            {
+                if (TryAddColumn(builder, part)) columnCount++;
+            }
+
+            return columnCount > 0 ? builder.Build() : null;
+        }
+
+        /// <summary>Reads the column definitions of an <c>ALTER TABLE ... ADD</c> body.</summary>
+        private static IReadOnlyList<ColumnSchema> ParseAddedColumns(string body)
+        {
+            TableSchema.Builder builder = TableSchema.Create("_added");
+            foreach (string part in SplitTopLevel(body))
+            {
+                TryAddColumn(builder, part);
+            }
+
+            return builder.Columns;
+        }
+
+        /// <summary>Reads the column names of an <c>ALTER TABLE ... DROP COLUMN</c> body.</summary>
+        private static IReadOnlyList<string> ParseDroppedColumnNames(string body)
+        {
+            var names = new List<string>();
+            foreach (string part in SplitTopLevel(DropIfExistsRx.Replace(body, string.Empty)))
+            {
+                string name = Unquote(part.Trim());
+                if (name.Length > 0) names.Add(name);
+            }
+
+            return names;
+        }
+
+        /// <summary>
+        /// Splits a script into individual statements: on batch separators (a line that is
+        /// just <c>GO</c>) and on semicolons outside parentheses.
+        /// </summary>
+        private static IEnumerable<string> SplitStatements(string sql)
+        {
+            foreach (string batch in Regex.Split(sql, @"^\s*GO\s*$", RegexOptions.IgnoreCase | RegexOptions.Multiline))
+            {
+                int depth = 0, start = 0;
+                for (int i = 0; i < batch.Length; i++)
+                {
+                    char c = batch[i];
+                    if (c == '(') depth++;
+                    else if (c == ')') depth--;
+                    else if (c == ';' && depth == 0)
+                    {
+                        yield return batch.Substring(start, i - start);
+                        start = i + 1;
+                    }
+                }
+
+                if (start < batch.Length) yield return batch.Substring(start);
+            }
         }
 
         private static bool TryAddColumn(TableSchema.Builder builder, string columnDef)

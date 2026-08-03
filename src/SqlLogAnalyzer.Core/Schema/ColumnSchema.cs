@@ -19,7 +19,8 @@ namespace SqlLogAnalyzer.Core.Schema
             int maxLength = 0,
             byte precision = 0,
             byte scale = 0,
-            bool isIdentity = false)
+            bool isIdentity = false,
+            bool isDropped = false)
         {
             Name = name ?? throw new ArgumentNullException(nameof(name));
             DataType = dataType;
@@ -29,6 +30,7 @@ namespace SqlLogAnalyzer.Core.Schema
             Precision = precision;
             Scale = scale;
             IsIdentity = isIdentity;
+            IsDropped = isDropped;
         }
 
         /// <summary>Column name.</summary>
@@ -64,6 +66,21 @@ namespace SqlLogAnalyzer.Core.Schema
         /// whether restoring original key values requires SET IDENTITY_INSERT.
         /// </summary>
         public bool IsIdentity { get; }
+
+        /// <summary>
+        /// True when the column has been removed by <c>ALTER TABLE ... DROP COLUMN</c> but
+        /// its storage is still reserved in the record.
+        ///
+        /// Dropping a column is a metadata-only operation: SQL Server stops exposing the
+        /// column but does NOT rewrite existing rows or reclaim the space, so a
+        /// fixed-length column keeps its byte range, a variable-length column keeps its
+        /// ordinal in the variable-column array, and either way it keeps its NULL-bitmap
+        /// bit — until the table or its clustered index is rebuilt. The decoder must
+        /// therefore keep stepping over the slot, or every column after it is misread.
+        /// The value is still decoded (rows written before the drop hold real data there),
+        /// but it cannot be restored into the table, which no longer has the column.
+        /// </summary>
+        public bool IsDropped { get; }
 
         /// <summary>
         /// True when the column is stored in the fixed-length portion of the record.

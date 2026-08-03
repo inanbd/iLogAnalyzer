@@ -145,10 +145,42 @@ Notes learned the hard way:
 - **Trailing NULL variable columns are omitted** from the variable section entirely;
   non‑trailing NULLs keep their (zero‑length) offset slot. The NULL bitmap is
   authoritative. *(Verified.)*
-- **INSERT row images carry a different value in the column‑count field** than the true
-  count (they store the `columnCountOffset`, not `N`). When a schema is known the
-  decoder clamps the layout count to the schema size — which *also* correctly handles
-  rows written before an `ALTER TABLE … ADD COLUMN`. *(Verified.)*
+- **The record's own column count is authoritative — including for INSERT images.**
+  Measured across all three datasets (114 INSERT and 20 DELETE images), the field at
+  `columnCountOffset` always equalled the number of columns the row was written with.
+  It sizes the NULL bitmap, and therefore fixes where the variable‑length section
+  begins, so it must be read from the record rather than assumed from the schema: a row
+  written under a different layout than the one supplied would otherwise have its whole
+  variable section misplaced. *(Verified — an earlier note here claimed INSERT images
+  stored `columnCountOffset` in this field instead; that is not what the bytes show.)*
+
+### 3.1 What `ALTER TABLE` does to the layout
+
+Verified against `sys.system_internals_partition_columns` on SQL Server 2022 (dataset 3).
+`ADD COLUMN` and `DROP COLUMN` are **metadata‑only**: existing rows are never rewritten,
+so one table's log holds row images in as many physical layouts as it has had shapes.
+
+- **`DROP COLUMN` reserves the column's storage forever** (until a rebuild). A
+  fixed‑length column keeps its byte range — a hole that every subsequently inserted row
+  still pays for — a variable‑length column keeps its ordinal in the offset array, and
+  both keep their NULL‑bitmap bit and their place in the record's column count. The
+  dropped column even keeps its *data* in rows written before the drop, and an UPDATE
+  that rewrites such a row leaves those bytes untouched. *(Verified: dropping a `real`
+  left `leaf_offset` 25 occupied with `is_dropped = 1`, and the recovered data was still
+  readable there afterwards.)*
+- **`ADD COLUMN` appends, never backfills.** A fixed‑length column goes after the current
+  end of the fixed region, not into a hole a dropped column left; a variable‑length
+  column takes the next free ordinal. *(Verified: after dropping a 4‑byte `real` at
+  offset 25, a new `tinyint` landed at offset 58, not 25.)*
+- **The two DDL verbs move the discriminators differently**, which is what makes layouts
+  separable from a row image alone: `DROP` changes neither the fixed‑region size nor the
+  column count, while `ADD` always raises the count (and the size too, for a fixed type).
+  The count therefore never falls over a table's history, so no two of its layouts
+  collide — but a drop‑only change is *invisible* in the log, and rows written on either
+  side of one cannot be told apart.
+- A consequence worth stating plainly: dropping a 4‑byte column and adding 1 + 3 bytes of
+  new ones leaves the fixed‑region size **unchanged**, so matching on size alone silently
+  accepts rows of the wrong vintage. Dataset 3 is built to reproduce exactly that.
 
 ---
 
@@ -190,7 +222,14 @@ Not yet parsed:
   in-place updates via `LOP_MODIFY_ROW` are done).
 - User **SID → login name** mapping (the SID needs the server to resolve; the SPID is
   surfaced today).
-- DDL operations (`CREATE` / `ALTER` / `DROP`).
+- DDL operations (`CREATE` / `ALTER` / `DROP`) **as log records**. The *effect* of
+  `ALTER TABLE ADD`/`DROP COLUMN` on the row layout is handled (see §3.1) by replaying
+  the DDL the caller supplies; what is not done is recovering that DDL history from the
+  log itself, so a table altered without a migration script to hand still needs its
+  layouts described by hand.
+- Layouts produced by a **table or clustered‑index rebuild**, which is what actually
+  reclaims dropped columns' space and compacts the layout. No layout derived from DDL
+  alone can predict the result.
 - Multi‑VLF traversal and per‑VLF sequencing for large, wrapped logs.
 - Sector‑stamp byte reconstruction.
 - Off‑row LOB / row‑overflow (`text`, `ntext`, `image`, `(max)` spilled off‑row).

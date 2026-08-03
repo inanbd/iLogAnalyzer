@@ -19,8 +19,30 @@ namespace SqlLogAnalyzer.Core.TypeSystem
         // date / datetime2 day count is relative to 0001-01-01.
         private static readonly DateTime SqlEpoch0001 = new DateTime(1, 1, 1, 0, 0, 0, DateTimeKind.Unspecified);
 
-        /// <summary>Decodes a non-NULL column value. NULL handling belongs to the record decoder.</summary>
+        /// <summary>
+        /// Decodes a non-NULL column value. NULL handling belongs to the record decoder.
+        ///
+        /// Never throws. A raw log scan routinely offers bytes that are not in fact this
+        /// column — a near-miss schema, a record from a different table with the same
+        /// physical shape, or a row written under an older layout — and those bytes can
+        /// be arbitrary. Such a column comes back as <see cref="SqlValue.Unsupported"/> so
+        /// one bad column degrades that column alone instead of aborting the whole scan.
+        /// </summary>
         public static SqlValue Decode(ColumnSchema column, ReadOnlySpan<byte> data)
+        {
+            try
+            {
+                return DecodeCore(column, data);
+            }
+            catch (Exception ex) when (ex is ArgumentException || ex is IndexOutOfRangeException ||
+                                       ex is OverflowException || ex is FormatException)
+            {
+                // e.g. a garbage day count that puts a date outside DateTime's range.
+                return SqlValue.Unsupported("undecodable " + column.DataType.ToString().ToLowerInvariant() + " bytes");
+            }
+        }
+
+        private static SqlValue DecodeCore(ColumnSchema column, ReadOnlySpan<byte> data)
         {
             switch (column.DataType)
             {
@@ -204,15 +226,36 @@ namespace SqlLogAnalyzer.Core.TypeSystem
             return SqlValue.From(guid, guid.ToString("D", CultureInfo.InvariantCulture));
         }
 
+        /// <summary>
+        /// The 32 code points where Windows-1252 differs from Latin-1 (bytes 0x80-0x9F,
+        /// which Latin-1 leaves as control characters). Windows-1252 is the code page of
+        /// the SQL_Latin1_General_CP1_* and Latin1_General_* collations — the default on
+        /// virtually every Western SQL Server — so these bytes are real punctuation in
+        /// char/varchar data: smart quotes, dashes, the euro sign. A value of 0 means the
+        /// byte is genuinely undefined in Windows-1252.
+        /// </summary>
+        private static readonly char[] Cp1252HighRange =
+        {
+            '€', '\0',     '‚', 'ƒ', '„', '…', '†', '‡', // 80-87
+            'ˆ', '‰', 'Š', '‹', 'Œ', '\0',     'Ž', '\0',     // 88-8F
+            '\0',     '‘', '’', '“', '”', '•', '–', '—', // 90-97
+            '˜', '™', 'š', '›', 'œ', '\0',     'ž', 'Ÿ', // 98-9F
+        };
+
         private static SqlValue DecodeSingleByteString(ReadOnlySpan<byte> data, bool trimTrailingSpaces)
         {
-            // Dependency-free Latin-1 decode: byte value == Unicode code point for
-            // 0x00-0xFF. ASCII text is always exact; non-Latin code pages are a known
-            // limitation documented in docs/LDF-FORMAT.md.
+            // Dependency-free single-byte decode. Bytes outside 0x80-0x9F map straight to
+            // the same Unicode code point (true for both Latin-1 and Windows-1252); that
+            // range is mapped through the table above. ASCII is always exact. Collations on
+            // a different code page (Cyrillic, Greek, Shift-JIS, ...) remain a known
+            // limitation documented in docs/LDF-FORMAT.md — the log records the bytes, not
+            // the collation that gives them meaning.
             var sb = new StringBuilder(data.Length);
             for (int i = 0; i < data.Length; i++)
             {
-                sb.Append((char)data[i]);
+                byte b = data[i];
+                char mapped = b >= 0x80 && b <= 0x9F ? Cp1252HighRange[b - 0x80] : (char)b;
+                sb.Append(mapped == '\0' && b != 0 ? (char)b : mapped);
             }
 
             string s = sb.ToString();
